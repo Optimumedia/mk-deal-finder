@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+from . import trends
 from .db import now
 
 
@@ -69,7 +70,8 @@ def write(path: Path, results: dict, market, db, cfg: dict, researchers, extra: 
         # Comparable ads (title, price, area, place, link, days listed); each deal's
         # "compared.ids" are positions in this list. No phones, no descriptions.
         "comparables": [row for _, row in sorted(table.values(), key=lambda t: t[0])],
-        **extra,
+        "trends": trends.cached(db, cfg),        # weekly asking-price trends (Market prices tab)
+        **(extra or {}),
     }
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(".tmp")
