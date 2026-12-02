@@ -239,7 +239,7 @@ class DB:
     def market_rows(self, window_days: float) -> list[dict]:
         rows = self.conn.execute(
             """SELECT id, source, source_id, kind, deal, city, district, price_eur, price_note, area_m2, title,
-                      image, detail_at, first_seen, last_seen FROM listings
+                      image, detail_at, first_seen, last_seen, url, lat, lng, posted, renewed FROM listings
                WHERE last_seen >= ? AND price_eur IS NOT NULL AND area_m2 IS NOT NULL AND abroad = 0
                  AND deal != 'auction'
                  AND COALESCE(price_note, '') != 'placeholder'""",

@@ -52,7 +52,7 @@ Windows Task Scheduler on your PC (12:15 and 16:45, plus catch-up) → run_local
 - ✓ the ad says it has it  · ✗ the ad says it's missing (never shown)  · ~ assumed (built flats and houses in towns)  · ? not mentioned
 - **Land is only "qualified" when all three are confirmed in the ad.** Untick *Utilities confirmed only* to see near-misses worth a phone call.
 
-**"Under market"** means asking €/m² compared with the median of similar listings in the same district, falling back to city and then country when there are too few comparables. Each deal says which level it was compared against. Asking prices run above final sale prices, so treat discounts as a lead to check, not a fact.
+**"Under market"** means asking €/m² compared with the median of similar listings in the same district, falling back to city and then country when there are too few comparables. Each deal says which level it was compared against, and the top deals of each list show **Compared with**: the 6 ads from that same group closest in size (and distance, when pinned), with links, next to the median. Asking prices run above final sale prices, so treat discounts as a lead to check, not a fact.
 
 ## Why it runs on your PC, not on GitHub
 

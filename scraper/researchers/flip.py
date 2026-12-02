@@ -327,6 +327,7 @@ def run(listings: list[dict], market: Market, cfg: dict, funnel: Counter | None 
             # Only trusted once the detail page confirmed size, condition and place.
             "qualified": bool(l.get("detail_at")),
             "comps": samples,
+            "_evidence": rf.evidence(unit),         # the ads behind the median (export lists them)
             "reasons": reasons,
             "metrics": {
                 "Price": round(price),

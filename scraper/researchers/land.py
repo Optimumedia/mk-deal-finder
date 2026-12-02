@@ -97,6 +97,8 @@ def run(listings: list[dict], market: Market, cfg: dict) -> list[dict]:
             },
             "sort_value": discount or 0,
         })
+        if discount is not None:
+            r["_evidence"] = rf.evidence(unit)      # the ads behind the median (export lists them)
         out.append(r)
     out.sort(key=lambda r: (not r["qualified"], -r["score"]))
     return out

@@ -28,22 +28,26 @@ def _high(l: dict, min_el: float) -> bool:
 
 
 def mountain_market(listings: list[dict], min_el: float) -> dict:
-    """€/m² of every plot at this altitude, by size band and overall."""
-    by_band, everything = defaultdict(list), []
+    """€/m² of every plot at this altitude, by size band and overall
+    ("rows": the same plots, for listing them as evidence)."""
+    by_band, everything, rows = defaultdict(list), [], defaultdict(list)
     for l in listings:
         if _high(l, min_el) and l.get("area_m2") and (u := ppm2(l)):
-            by_band[_band(l["area_m2"])].append(u)
+            band = _band(l["area_m2"])
+            by_band[band].append(u)
             everything.append(u)
-    return {"bands": by_band, "all": everything}
+            rows[("mountain", band)].append((l, u))
+            rows[("mountain",)].append((l, u))
+    return {"bands": by_band, "all": everything, "rows": rows}
 
 
 def reference(mm: dict, area: float, min_band: int, min_all: int) -> Ref | None:
     band = _band(area)
     vals = mm["bands"].get(band, [])
     if len(vals) >= min_band:
-        return Ref.make(robust_median(vals), len(vals), "mountain", band)
+        return Ref.make(robust_median(vals), len(vals), "mountain", band, key=("mountain", band))
     if len(mm["all"]) >= min_all:
-        return Ref.make(robust_median(mm["all"]), len(mm["all"]), "mountain")
+        return Ref.make(robust_median(mm["all"]), len(mm["all"]), "mountain", key=("mountain",))
     return None
 
 
@@ -52,6 +56,9 @@ def run(listings: list[dict], market: Market, cfg: dict) -> list[dict]:
     min_el = c.get("min_elevation", 700)
     budget = c.get("max_price_eur") or cfg.get("budget", {}).get("personal_home", 170000)
     mm = mountain_market(listings, min_el)
+    if hasattr(market, "add_pool"):
+        for key, rows in mm["rows"].items():
+            market.add_pool(key, rows)
     out = []
     for l in listings:
         if not _high(l, min_el):
@@ -132,6 +139,8 @@ def run(listings: list[dict], market: Market, cfg: dict) -> list[dict]:
             },
             "sort_value": discount or 0,
         })
+        if discount is not None:
+            r["_evidence"] = rf.evidence(unit)      # the 700 m+ plots behind the median
         out.append(r)
     out.sort(key=lambda r: (not r["qualified"], -r["score"]))
     return out

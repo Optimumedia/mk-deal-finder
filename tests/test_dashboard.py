@@ -191,6 +191,38 @@ class BehaviourTests(unittest.TestCase):
         self.assertEqual(r["why"].count("<li>"), 4)
         self.assertIn("Why this offer", r["groups"][0][1])
 
+    def test_compared_with_lists_the_ads_behind_the_median(self):
+        comps = [{"title": f"Плац {k}", "price": p, "area": 1000, "place": "Карпош, Скопје",
+                  "url": f"https://example.mk/{k}", "days": d} for k, (p, d) in enumerate([(60000, 3), (50000, 40), (70000, 1)])]
+        comps.append({"title": "<b>x</b>", "price": 1, "area": 1, "url": "javascript:alert(1)", "days": None})
+        it = dict(self.PLOT, compared={"median": 55, "n": 113, "level": "city", "band": "800–1,500 m²",
+                                       "own": 32, "ids": [0, 1, 2, 9]})
+        auction = dict(it, _r="auctions", city="Скопје", compared=dict(it["compared"], level="district"))
+        gone = dict(it, _gone=True)
+        j = lambda x: json.dumps(x, ensure_ascii=False)
+        setup = f"DATA = {{comparables: {j(comps)}, researchers: []}}, "
+        r = self.run_js({"html": f"({setup}comparedHtml({j(it)}))",
+                         "explain": f"({setup}cmpExplain({j(it)}))",
+                         "auction": f"({setup}cmpExplain({j(auction)}))",
+                         "gone": f"({setup}comparedHtml({j(gone)}))",
+                         "none": f"({setup}comparedHtml({j(self.PLOT)}))",
+                         "unsafe": f"({setup}comparedHtml({j(dict(it, compared=dict(it['compared'], ids=[3])))}))"})
+        self.assertEqual(r["explain"], "Similar plots 800–1,500 m² in Скопје ask a median 55 €/m²; this one asks 32 €/m².")
+        self.assertEqual(r["auction"],
+                         "Similar plots 800–1,500 m² in Карпош, Скопје ask a median 55 €/m²; this one starts at 32 €/m².")
+        h = r["html"]
+        self.assertIn("Compared with", h)
+        self.assertEqual(h.count('href="https://example.mk/'), 3)        # id 9 doesn't exist: skipped
+        self.assertIn("Median of 113 listings", h)
+        self.assertIn("40 days listed", h)
+        # Sorted by €/m²: this ad (32), comparable 1 (50), median (55), comparable 0 (60), comparable 2 (70).
+        order = [h.index(s) for s in ("This ad", "Плац 1", "Median of", "Плац 0", "Плац 2")]
+        self.assertEqual(order, sorted(order))
+        self.assertEqual(r["gone"], "")                    # saved copy from an older run: ids may point elsewhere
+        self.assertEqual(r["none"], "")
+        self.assertNotIn("javascript:", r["unsafe"])
+        self.assertNotIn("<b>x", r["unsafe"])
+
     def test_comparison_confidence_hint(self):
         few = dict(self.PLOT, comps=None, metrics=dict(self.PLOT["metrics"], **{"Compared against": "12 plots 800–1,500 m² (district)"}))
         near = dict(self.PLOT, metrics=dict(self.PLOT["metrics"], **{"Compared against": "92 plots of all sizes (district)"}))
