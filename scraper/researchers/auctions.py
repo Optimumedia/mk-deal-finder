@@ -152,6 +152,7 @@ def run(listings: list[dict], market: Market, cfg: dict) -> list[dict]:
                          else {"electricity": "assumed", "water": "assumed", "road": "assumed"},
             "qualified": True,
             "comps": samples if local else 0,
+            "_evidence": rf.evidence(unit) if raw is not None else None,
             "reasons": reasons,
             "auction_date": l["auction_date"],
             # What a top rating needs (read by rating.py).

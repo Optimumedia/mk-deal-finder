@@ -320,3 +320,6 @@ dashboard_url = "https://optimumedia.github.io/mk-deal-finder/"   # DASHBOARD_UR
 
 [export]
 max_items_per_researcher = 300
+# "Compared with" in the deal drawer: the ads a below-market claim rests on.
+comparables_for_top = 150      # only the top deals of each list carry them (keeps data.json small)
+comparables_per_deal = 6       # closest in size (and distance, when pinned) from the same median

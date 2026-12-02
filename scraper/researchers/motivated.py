@@ -288,7 +288,8 @@ def run(listings: list[dict], market: Market, cfg: dict) -> list[dict]:
         # weeks. Renewals only feed the time on market, through the ad number.)
 
         unit = ppm2(l)
-        ref, _, level = market.reference(l["kind"], "sale", l.get("city"), l.get("district"), l.get("area_m2"))
+        rf = market.reference(l["kind"], "sale", l.get("city"), l.get("district"), l.get("area_m2"))
+        ref, _, level = rf
         # National medians mix Skopje with villages — only compare locally. Houses
         # without a detail page (or in villages) often carry the plot area: skip.
         comparable = level not in (None, "national") and not (
@@ -315,6 +316,7 @@ def run(listings: list[dict], market: Market, cfg: dict) -> list[dict]:
             "score": round(score),
             "utilities": util,
             "qualified": qualified,
+            "_evidence": rf.evidence(unit) if discount is not None else None,
             "reasons": signals,
             "metrics": {
                 "Price now": round(price),
