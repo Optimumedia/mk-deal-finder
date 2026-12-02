@@ -23,7 +23,7 @@ from .http import Blocked, PoliteSession
 from .market import Market, ppm2
 from .researchers.common import days_listed
 from .researchers import airbnb, auctions, flip, land, motivated, weekend
-from .sources import kirsm, nedviznosti, novel, reklama5, stb
+from .sources import bank_ip, kirsm, nedviznosti, novel, reklama5, stb
 
 # Which parser reads a listing's detail page.
 DETAIL_PARSERS = {reklama5.SOURCE: reklama5.parse_detail, novel.SOURCE: novel.parse_detail}
@@ -469,9 +469,27 @@ def scrape_nedviznosti(db: DB, http: PoliteSession, cfg: dict, stats: dict, firs
              stats["pages"], done, max(0, len(todo) - cap))
 
 
+def bank_enabled(cfg: dict, key: str) -> bool:
+    """[banks] <key> = true/false; the old [stb] enabled = … still works."""
+    banks = cfg.get("banks") or {}
+    if key in banks:
+        return bool(banks[key])
+    return bool((cfg.get(key) or {}).get("enabled", True))
+
+
+def _store_bank_items(db: DB, items: list[dict], stats: dict, mod) -> None:
+    ts = now()
+    for it in items:
+        is_new, changed = db.upsert_card(it, ts)
+        stats["new"] += is_new
+        stats["changed"] += changed
+        db.apply_detail(f"{it['source']}:{it['source_id']}", mod.detail_fields(it), ts)
+    db.conn.commit()
+
+
 def scrape_stb(db: DB, http: PoliteSession, cfg: dict, stats: dict) -> None:
     """Stopanska banka's monthly list of property it owns and sells (2 requests)."""
-    if not cfg.get("stb", {}).get("enabled", True):
+    if not bank_enabled(cfg, "stb"):
         return
     try:
         url = stb.xlsx_url(http.get(stb.PAGE_URL))
@@ -481,15 +499,35 @@ def scrape_stb(db: DB, http: PoliteSession, cfg: dict, stats: dict) -> None:
         return
     stats["pages"] += 1 + bool(url)
     items = stb.parse_xlsx(data) if data else []
-    ts = now()
-    for it in items:
-        is_new, changed = db.upsert_card(it, ts)
-        stats["new"] += is_new
-        stats["changed"] += changed
-        db.apply_detail(f"{stb.SOURCE}:{it['source_id']}", stb.detail_fields(it), ts)
-    db.conn.commit()
+    _store_bank_items(db, items, stats, stb)
     log.info("%-28s pages so far %4d  bank-owned properties %d", "Stopanska banka (bank sale)", stats["pages"],
              len(items))
+
+
+def scrape_bank(db: DB, http: PoliteSession, cfg: dict, stats: dict, key: str) -> None:
+    """Another bank's monthly IP report (PDF): sale page + newest report = 2 requests.
+    Any failure (site down, robots.txt, layout change) only skips this bank."""
+    bank = bank_ip.BANKS[key]
+    if not bank_enabled(cfg, key):
+        return
+    try:
+        page = http.get(bank_ip.encode_url(bank.page_url))
+        stats["pages"] += 1
+        url = bank_ip.report_link(page, bank)
+        data = bank_ip.fetch_bytes(http, url) if url else None
+        stats["pages"] += bool(data)
+        items = bank_ip.parse_pdf(data, bank, cfg.get("market", {}).get("mkd_per_eur", 61.5)) if data else []
+    except (requests.RequestException, Blocked) as e:
+        log.warning("%s bank list skipped: %s", key, e)
+        return
+    except Exception:                                     # a broken PDF / new layout: log it, carry on
+        log.exception("%s bank list could not be read", key)
+        return
+    if not url:
+        log.warning("%s bank list: no report link on %s", key, bank.page_url)
+    _store_bank_items(db, items, stats, bank_ip)
+    log.info("%-28s pages so far %4d  bank-owned properties with a price %d", f"{bank.name} (bank sale)",
+             stats["pages"], len(items))
 
 
 def detail_priority(l: dict, cfg: dict, market: Market, land_kw: KeywordSet, urgent_kw: KeywordSet) -> float:
@@ -788,8 +826,11 @@ def _run(args, cfg: dict, counter) -> int:
                 step("novel", scrape_novel, db, http, cfg, full, stats)
             if cfg.get("nedviznosti", {}).get("enabled", True):
                 step("nedviznosti", scrape_nedviznosti, db, http, cfg, stats, first_run)
-            if cfg.get("stb", {}).get("enabled", True):
+            if bank_enabled(cfg, "stb"):
                 step("stb", scrape_stb, db, http, cfg, stats)
+            for key in bank_ip.BANKS:                       # TTK, Sparkasse: monthly PDF lists
+                if bank_enabled(cfg, key):
+                    step(key, scrape_bank, db, http, cfg, stats, key)
             budget = args.detail_budget or (sc["backfill_detail_budget"] if first_run else sc["detail_budget"])
             counter.phase, t0 = "details", _time.monotonic()
             details = fetch_details(db, http, cfg, budget)
