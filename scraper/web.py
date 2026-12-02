@@ -6,7 +6,7 @@ you can rate deals right on the page:
 
     GET  /api/ping                 → {ok, private: true}
     GET  /api/reasons              → {researcher: [{code, label, group}]}
-    POST /api/vote   {id, researcher, vote: up|ok|down|clear, reason?, note?}
+    POST /api/vote   {id, researcher, vote: up|ok|down|clear, reason (required for down), note?}
     POST /api/facts  {id, researcher, facts: {electricity|water|road: yes|no|unknown,
                                               area_m2, price_eur, land_type, note}}
     POST /api/pipeline {id, researcher, stage?, next_step?, due?, notes?}
@@ -41,6 +41,15 @@ def _listing(listing_id: str) -> dict | None:
     return listing_info(listing_id)
 
 
+def _card(lid: str, researcher: str) -> dict | None:
+    """The deal card from data/private.json (lists, pipeline or rejected archive)."""
+    try:
+        return feedback.private_card(lid, researcher, PRIVATE_JSON)
+    except Exception:                       # a snapshot is a nice-to-have, never a reason to fail a vote
+        log.exception("could not read the deal card for %s", lid)
+        return None
+
+
 def vote(body: dict) -> dict:
     lid, researcher, v = body.get("id"), body.get("researcher"), body.get("vote")
     if not lid or researcher not in reasons.ALL or v not in ("up", "ok", "down", "clear"):
@@ -54,14 +63,19 @@ def vote(body: dict) -> dict:
             except Exception:
                 log.exception("could not update private.json after an undo")
             return {"ok": True}
+        code = body.get("reason")
+        if v == "down":
+            # A reason is what the platform learns from: ❌ always asks for one.
+            if not code:
+                return {"ok": False, "error": "pick a reason for rejecting this deal"}
+            if code not in reasons.BY_CODE:
+                return {"ok": False, "error": f"unknown reason {code}"}
         info = _listing(lid)
         feedback.undo(conn, lid, researcher)                 # one current opinion per deal
         if v == "down":
-            code = body.get("reason") or "oth"
-            if code not in reasons.BY_CODE:
-                return {"ok": False, "error": f"unknown reason {code}"}
+            # Keep the deal as it is shown, so learning still works after the ad is gone.
             feedback.record(conn, lid, researcher, -1, info)
-            feedback.reject(conn, lid, researcher, code, info)
+            feedback.reject(conn, lid, researcher, code, info, _card(lid, researcher))
             note = (body.get("note") or "").strip()
             if note:
                 feedback.add_rejection_note(conn, lid, note[:500])

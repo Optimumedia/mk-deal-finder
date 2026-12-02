@@ -52,6 +52,15 @@ def listing_info(listing_id: str) -> dict | None:
     return dict(zip(("kind", "city", "district", "title", "area_m2", "price_eur"), row)) if row else None
 
 
+def deal_card(listing_id: str, researcher: str) -> dict | None:
+    """The deal as your private dashboard shows it (saved with a rejection)."""
+    try:
+        return feedback.private_card(listing_id, researcher, PRIVATE_JSON)
+    except Exception as e:          # never let a missing copy stop a vote
+        log.warning("deal card lookup failed: %s", e)
+        return None
+
+
 def load_dashboard() -> dict | None:
     try:
         return json.loads(DATA_JSON.read_text(encoding="utf-8"))
@@ -75,6 +84,10 @@ def on_vote(cb: dict, conn) -> None:
     info = listing_info(listing_id)
     if vote == "dn":
         feedback.record(conn, listing_id, researcher, -1, info)
+        # Archived right away (with a copy of the deal) in case no reason is ever picked;
+        # picking one replaces this, and /learn asks about the ones still without.
+        feedback.reject(conn, listing_id, researcher, "oth", info, deal_card(listing_id, researcher),
+                        note=feedback.NO_REASON_NOTE)
         notify.api("answerCallbackQuery", callback_query_id=cb["id"], text="Why isn't it a fit? Pick a reason 👇")
         _edit_buttons(cb, reasons.keyboard(researcher, listing_id))
     elif vote == "ok":
@@ -104,7 +117,7 @@ def on_reason(cb: dict, conn) -> None:
     reason = reasons.BY_CODE.get(code)
     if not reason:
         return
-    feedback.reject(conn, listing_id, researcher, code, listing_info(listing_id))
+    feedback.reject(conn, listing_id, researcher, code, listing_info(listing_id), deal_card(listing_id, researcher))
     log.info("reject %s %s %s", code, researcher, listing_id)
     tip = ("Reply to this message with your reason." if code == "oth"
            else "Got it — similar deals will rank lower." if reason.learn in ("learn", "size_min", "size_max")
@@ -193,9 +206,11 @@ def cmd_quick_check(chat: str, text: str, reply_to: int) -> None:
     from .sources import reklama5
     cfg = tomllib.loads((ROOT / "config.toml").read_text(encoding="utf-8"))
     m = _R5_LINK.search(text)
+    url = None
     if m:
+        url = reklama5.detail_url(m.group(1))
         try:
-            d = reklama5.parse_detail(PoliteSession(0.5, 0.5).get(reklama5.detail_url(m.group(1))))
+            d = reklama5.parse_detail(PoliteSession(0.5, 0.5).get(url))
             text = "\n".join(filter(None, [
                 d.get("title"), d.get("description"), d.get("address"),
                 " ".join(f"{k}: {v}" for k, v in (d.get("fields") or {}).items()),
@@ -206,13 +221,39 @@ def cmd_quick_check(chat: str, text: str, reply_to: int) -> None:
             log.warning("quick check fetch failed: %s", e)
     lead = quick_check.extract(text)
     notify.api("sendMessage", chat_id=chat, reply_to_message_id=reply_to,
-               text=quick_check.verdict(lead, quick_check.market(cfg))
-               + "\n\n(Private: forwarded leads are never published.)")
+               text=(quick_check.verdict(lead, quick_check.market(cfg), cfg, text=text, url=url)
+                     + "\n\n(Private: forwarded leads are never published.)")[:4000])
 
 
-def cmd_learn(chat: str) -> None:
+def missing_reasons(rejections: list[dict] | None = None) -> list[dict]:
+    """Rejections nobody said why for (older 👎 taps): newest first."""
+    rows = feedback.load_rejections() if rejections is None else rejections
+    rows = [r for r in rows if r.get("reason") == "oth" and (r.get("note") or "").strip() == feedback.NO_REASON_NOTE]
+    return sorted(rows, key=lambda r: r.get("rejected_at") or "", reverse=True)
+
+
+ASK_REASONS = 3          # questions per /learn, so the chat isn't flooded
+
+
+def cmd_learn(chat: str, conn=None) -> None:
     from .learn import report
     notify.api("sendMessage", chat_id=chat, text=report()[:4000])
+    ask = missing_reasons()
+    if not ask:
+        return
+    notify.api("sendMessage", chat_id=chat,
+               text=f"❓ {len(ask)} deal{'s' if len(ask) != 1 else ''} you rejected without a reason, so nothing was "
+                    "learned from them. Why weren't they a fit? Pick a reason (or reply with one):")
+    for r in ask[:ASK_REASONS]:
+        title = (r.get("title") or (r.get("snapshot") or {}).get("title") or r["listing_id"])[:120]
+        url = (r.get("snapshot") or {}).get("url")
+        res = notify.api("sendMessage", chat_id=chat, text=f"❌ {title}" + (f"\n{url}" if url else ""),
+                         disable_web_page_preview="true",
+                         reply_markup=reasons.keyboard(r["researcher"], r["listing_id"]))
+        if conn is not None and isinstance(res, dict) and res.get("message_id"):
+            feedback.remember_message(conn, res["message_id"], r["listing_id"], r["researcher"])
+    if len(ask) > ASK_REASONS:
+        notify.api("sendMessage", chat_id=chat, text=f"…and {len(ask) - ASK_REASONS} more — send /learn again later.")
 
 
 def load_results() -> tuple[dict, dict, dict] | None:
@@ -348,7 +389,7 @@ def main() -> int:
                     if msg.get("reply_to_message") and not text.startswith("/"):
                         on_reply(msg, conn)
                     elif text.startswith("/learn"):
-                        cmd_learn(my_chat)
+                        cmd_learn(my_chat, conn)
                     elif text.startswith("/top"):
                         cmd_top(my_chat, conn)
                     elif text.startswith("/status"):

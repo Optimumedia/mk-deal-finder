@@ -779,7 +779,8 @@ def _run(args, cfg: dict, counter) -> int:
             f"⚠️ MK Deal Finder run #{run_id} {status.upper()} after {stats['pages']} pages.\n{message}\n\n"
             + ("The site is refusing automated requests; the scraper stopped instead of forcing its way in. "
                "It will try again at the next scheduled time." if status == "blocked"
-               else "Data collected before the error was still published. Details: data\\local-run.log"))
+               else "Data collected before the error was still published. Details: data\\local-run.log"),
+            db, key=f"run-{status}")             # once a day: later failures that day stay quiet
     elif note:
         notify.send_status(
             f"⚠️ MK Deal Finder run #{run_id}: a source looks broken.\n{note}\n\n"

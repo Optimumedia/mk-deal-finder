@@ -61,6 +61,7 @@ CREATE TABLE IF NOT EXISTS rejections (
     price      REAL,
     title      TEXT,
     rejected_at TEXT NOT NULL,
+    snapshot   TEXT,                   -- JSON copy of the deal (kept if the ad disappears)
     PRIMARY KEY (listing_id, researcher)
 );
 -- My pipeline: deals you marked 👍 / ✅, with the stage you're at and the next step.
@@ -90,6 +91,9 @@ def connect(path: Path | None = None) -> sqlite3.Connection:
     conn = sqlite3.connect(path, timeout=30)
     conn.row_factory = sqlite3.Row
     conn.executescript(SCHEMA)
+    if "snapshot" not in {r[1] for r in conn.execute("PRAGMA table_info(rejections)")}:
+        conn.execute("ALTER TABLE rejections ADD COLUMN snapshot TEXT")      # older feedback.db
+        conn.commit()
     return conn
 
 
@@ -127,17 +131,40 @@ def message_listing(conn, message_id: int) -> tuple[str, str] | None:
     return (r[0], r[1]) if r else None
 
 
-def reject(conn, listing_id: str, researcher: str, reason: str, listing: dict | None) -> None:
+NO_REASON_NOTE = "no reason given"
+
+
+def _dump(item: dict | None) -> str | None:
+    return json.dumps(item, ensure_ascii=False, default=str) if item else None
+
+
+def reject(conn, listing_id: str, researcher: str, reason: str, listing: dict | None,
+           snapshot: dict | None = None, note: str | None = None) -> None:
+    """Archive a rejection. *snapshot* is the full deal as shown (dashboard card); without
+    one, the copy already saved for this deal (earlier rejection or pipeline) is kept, so
+    the learning still sees the deal after the ad disappears."""
     l = listing or {}
-    conn.execute("INSERT OR REPLACE INTO rejections VALUES (?,?,?,?,?,?,?,?,?,?,?)",
-                 (listing_id, researcher, reason, None, l.get("kind"), l.get("city"), l.get("district"),
-                  l.get("area_m2"), l.get("price_eur"), l.get("title"), _now()))
+    snap = _dump(snapshot)
+    if snap is None:
+        row = (conn.execute("SELECT snapshot FROM rejections WHERE listing_id=? AND snapshot IS NOT NULL",
+                            (listing_id,)).fetchone()
+               or conn.execute("SELECT snapshot FROM pipeline WHERE listing_id=? AND snapshot IS NOT NULL",
+                               (listing_id,)).fetchone())
+        snap = row[0] if row else None
+    s = json.loads(snap) if snap else {}
+    pick = lambda k, sk: l.get(k) if l.get(k) is not None else s.get(sk)
+    conn.execute("INSERT OR REPLACE INTO rejections (listing_id, researcher, reason, note, kind, city, district, "
+                 "area, price, title, rejected_at, snapshot) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                 (listing_id, researcher, reason, note, pick("kind", "kind"), pick("city", "city"),
+                  pick("district", "district"), pick("area_m2", "area"), pick("price_eur", "price"),
+                  pick("title", "title"), _now(), snap))
     conn.commit()
 
 
 def add_rejection_note(conn, listing_id: str, note: str) -> bool:
-    cur = conn.execute("UPDATE rejections SET note = COALESCE(note || ' / ', '') || ? WHERE listing_id = ?",
-                       (note, listing_id))
+    # A real note replaces the "no reason given" placeholder.
+    cur = conn.execute("UPDATE rejections SET note = CASE WHEN note IS NULL OR note = ? THEN ? "
+                       "ELSE note || ' / ' || ? END WHERE listing_id = ?", (NO_REASON_NOTE, note, note, listing_id))
     conn.commit()
     return cur.rowcount > 0
 
@@ -206,9 +233,13 @@ def rejected_list(path: Path | None = None) -> list[dict]:
                    else "bigger deals now rank lower" if reason and reason.learn == "size_max"
                    else "reported as a data problem" if reason and reason.learn == "data"
                    else "this deal only" if reason else "no reason given — nothing learned")
-        out.append({"id": r["listing_id"], "researcher": r["researcher"], "title": r.get("title"),
-                    "reason": code, "reason_label": reason.label if reason else "no reason given",
-                    "learned": learned, "note": r.get("note"), "rejected_at": r.get("rejected_at")})
+        row = {"id": r["listing_id"], "researcher": r["researcher"], "title": r.get("title"),
+               "reason": code, "reason_label": reason.label if reason else "no reason given",
+               "learned": learned, "note": r.get("note"), "rejected_at": r.get("rejected_at")}
+        item = _load(r.get("snapshot"))
+        if item:
+            row["item"] = item          # the card as it was, for the Rejected list and Undo
+        out.append(row)
     return out
 
 
@@ -285,10 +316,11 @@ def load_pipeline(path: Path | None = None) -> list[dict]:
 
 
 def drop_from_pipeline(conn, listing_id: str, researcher: str, reason: str, note: str | None,
-                       listing: dict | None = None) -> None:
-    """Dropped = not a fit: out of the pipeline, into the rejected archive (learned from)."""
+                       listing: dict | None = None, snapshot: dict | None = None) -> None:
+    """Dropped = not a fit: out of the pipeline, into the rejected archive (learned from).
+    The pipeline's saved copy of the deal goes with it (reject() picks it up)."""
     record(conn, listing_id, researcher, -1, listing)
-    reject(conn, listing_id, researcher, reason, listing)
+    reject(conn, listing_id, researcher, reason, listing, snapshot)
     if note:
         add_rejection_note(conn, listing_id, note)
     pipeline_remove(conn, listing_id)
@@ -347,12 +379,140 @@ def take_pipeline(results: dict, path: Path | None = None) -> tuple[dict, list[d
     return kept, out
 
 
+def _load(snap) -> dict | None:
+    if isinstance(snap, dict):
+        return snap
+    try:
+        return json.loads(snap) if snap else None
+    except ValueError:
+        return None
+
+
+def deals_db_path(path: Path | None = None) -> Path:
+    """data/deals.db, next to feedback.db (tests that move feedback.db move this too)."""
+    return (path or DB_PATH).parent / "deals.db"
+
+
+def private_json_path(path: Path | None = None) -> Path:
+    return (path or DB_PATH).parent / "private.json"
+
+
+# What a snapshot built from the stored listing keeps (when no dashboard card was saved).
+_STORED_FIELDS = ("id", "url", "title", "description", "kind", "deal", "city", "district", "price_eur",
+                  "price_note", "area_m2", "rooms", "land_type", "utilities", "elevation", "elevation_src",
+                  "lat", "lng", "approx_lat", "approx_lng", "image", "first_seen", "last_seen")
+
+
+def stored_listings(ids, deals_db: Path | None = None) -> dict[str, dict]:
+    """Listings from deals.db (read-only), including ads that have since disappeared."""
+    ids = [i for i in dict.fromkeys(ids) if i]
+    path = deals_db or deals_db_path()
+    if not ids or not path.exists():
+        return {}
+    out = {}
+    try:
+        with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=30)) as conn:
+            conn.row_factory = sqlite3.Row
+            for i in range(0, len(ids), 500):
+                chunk = ids[i:i + 500]
+                for r in conn.execute(f"SELECT * FROM listings WHERE id IN ({','.join('?' * len(chunk))})", chunk):
+                    d = dict(r)
+                    if isinstance(d.get("utilities"), str):
+                        d["utilities"] = _load(d["utilities"]) or {}
+                    out[d["id"]] = d
+    except sqlite3.Error:
+        return out
+    return out
+
+
+def private_cards(json_path: Path | None = None) -> dict[tuple, dict]:
+    """Every deal card in data/private.json, keyed (id, researcher) and (id, None)."""
+    try:
+        d = json.loads((json_path or private_json_path()).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    cards: dict = {}
+    for e in (d.get("pipeline") or []) + (d.get("rejected") or []):
+        if isinstance(e.get("item"), dict) and e.get("id") and len(e["item"]) > 1:
+            cards.setdefault((e["id"], e.get("researcher")), e["item"])
+            cards.setdefault((e["id"], None), e["item"])
+    for r in d.get("researchers") or []:
+        for x in r.get("items") or []:
+            cards[(x["id"], r.get("key"))] = x          # today's version wins
+            cards.setdefault((x["id"], None), x)
+    return cards
+
+
+def private_card(listing_id: str, researcher: str | None = None, json_path: Path | None = None) -> dict | None:
+    """The deal as the private dashboard shows it (saved with a rejection as its snapshot)."""
+    cards = private_cards(json_path)
+    return cards.get((listing_id, researcher)) or cards.get((listing_id, None))
+
+
+def fill_missing_reasons(conn) -> int:
+    """👎 without a reason (older Telegram votes): archive as "Other" with the note
+    "no reason given", so they count as rejections and /learn can ask about them."""
+    rows = conn.execute("SELECT v.* FROM votes v WHERE v.vote < 0 AND NOT EXISTS (SELECT 1 FROM rejections r "
+                        "WHERE r.listing_id = v.listing_id AND r.researcher = v.researcher)").fetchall()
+    for v in rows:
+        reject(conn, v["listing_id"], v["researcher"], "oth",
+               {"kind": v["kind"], "city": v["city"], "district": v["district"], "title": v["title"]},
+               note=NO_REASON_NOTE)
+    return len(rows)
+
+
+def backfill_snapshots(conn, path: Path | None = None) -> int:
+    """Rejections saved before snapshots existed: take the card from private.json
+    (rejected list, pipeline, today's lists), the pipeline copy, or failing that the
+    stored listing in deals.db. Runs on the owner's PC at the next run; a no-op once
+    every rejection has a copy."""
+    todo = conn.execute("SELECT listing_id, researcher FROM rejections WHERE snapshot IS NULL").fetchall()
+    if not todo:
+        return 0
+    cards = private_cards(private_json_path(path))
+    stored =stored_listings([r["listing_id"] for r in todo], deals_db_path(path))
+    n = 0
+    for r in todo:
+        lid = r["listing_id"]
+        snap = cards.get((lid, r["researcher"])) or cards.get((lid, None))
+        if snap is None:
+            pipe = conn.execute("SELECT snapshot FROM pipeline WHERE listing_id=? AND snapshot IS NOT NULL",
+                                (lid,)).fetchone()
+            snap = _load(pipe[0]) if pipe else None
+        if snap is None and lid in stored:
+            snap = {k: stored[lid][k] for k in _STORED_FIELDS if stored[lid].get(k) is not None}
+            snap["from"] = "deals.db"
+        if snap:
+            conn.execute("UPDATE rejections SET snapshot=? WHERE listing_id=? AND researcher=?",
+                         (_dump(snap), lid, r["researcher"]))
+            n += 1
+    conn.commit()
+    return n
+
+
 def load_rejections(path: Path | None = None) -> list[dict]:
+    """Every rejection, with its saved copy parsed (row["snapshot"]: dict or None) and
+    gaps in the row (place, area, price, altitude) filled from that copy."""
     path = path or DB_PATH
     if not path.exists():
         return []
     with closing(connect(path)) as conn:
-        return [dict(r) for r in conn.execute("SELECT * FROM rejections")]
+        try:
+            fill_missing_reasons(conn)
+            backfill_snapshots(conn, path)
+        except sqlite3.Error:                   # busy: learning still works without it
+            pass
+        rows = [dict(r) for r in conn.execute("SELECT * FROM rejections")]
+    for r in rows:
+        snap = r["snapshot"] = _load(r.get("snapshot"))
+        if snap:
+            for k, sk in (("kind", "kind"), ("city", "city"), ("district", "district"), ("title", "title"),
+                          ("area", "area"), ("area", "area_m2"), ("price", "price"), ("price", "price_eur")):
+                if r.get(k) is None and snap.get(sk) is not None:
+                    r[k] = snap[sk]
+            if snap.get("elevation") is not None:
+                r["elevation"] = snap["elevation"]
+    return rows
 
 
 def load_overrides(path: Path | None = None) -> tuple[dict[str, dict], set[str]]:
@@ -446,7 +606,8 @@ def examples(results: dict, votes: list[dict], rejections: list[dict] | None, li
             return
         seen.add((lid, researcher))
         rj = rjs.get((lid, researcher))
-        out.append(example(lid, researcher, vote, found.get(lid), listings.get(lid), snaps.get(lid), rj, *extra,
+        out.append(example(lid, researcher, vote, found.get(lid), listings.get(lid), snaps.get(lid),
+                           _load((rj or {}).get("snapshot")), rj, *extra,
                            reason=effective_reason(rj) if rj else None, note=(rj or {}).get("note")))
     for r in rejections or []:
         add(r["listing_id"], r["researcher"], -1)
@@ -471,6 +632,14 @@ def apply(results: dict, votes: list[dict], personalize: bool = True, rejections
     from .reasons import family, learned, penalties
     if personalize and liked is None and rejections is not None:
         liked = liked_snapshots()
+    if personalize and rejections is not None:
+        # Deals you rejected / voted on that are gone from today's listings: read them
+        # from deals.db, so their altitude and description still teach the scoring.
+        shown = {x["id"] for items in results.values() for x in items}
+        missing = [i for i in [r["listing_id"] for r in rejections] + [v["listing_id"] for v in votes]
+                   if i not in shown and i not in (listings or {})]
+        if missing:
+            listings = {**stored_listings(missing), **(listings or {})}
     exs = examples(results, votes, rejections, listings, liked) if personalize else []
     elevation = {(e.id, e.researcher): e.elevation for e in exs}
     rejections = [{**r, "elevation": elevation.get((r["listing_id"], r["researcher"]))} for r in rejections or []]

@@ -520,12 +520,13 @@ def send(results: dict, db, cfg: dict, researchers) -> int:
     return sent
 
 
-def _once(db, key: str, text: str) -> bool:
+def _once(db, key: str, text: str, html: bool = True) -> bool:
     """Send text once per key (e.g. one week, one day); remembered in the notified table."""
     if db.was_notified(key, SYSTEM):
         return False
-    if api("sendMessage", chat_id=os.environ["TELEGRAM_CHAT_ID"], text=text[:TELEGRAM_LIMIT], parse_mode="HTML",
-           disable_web_page_preview="true"):
+    extra = {"parse_mode": "HTML"} if html else {}
+    if api("sendMessage", chat_id=os.environ["TELEGRAM_CHAT_ID"], text=text[:TELEGRAM_LIMIT],
+           disable_web_page_preview="true", **extra):
         db.mark_notified(key, SYSTEM)
         db.conn.commit()
         return True
@@ -571,10 +572,16 @@ def due_text(pipeline: list[dict], today: str | None = None) -> tuple[str | None
     return "\n".join(lines)[:TELEGRAM_LIMIT], len(due)
 
 
-def send_status(text: str) -> None:
-    """Plain warning message (failed / blocked runs)."""
-    if configured():
-        api("sendMessage", chat_id=os.environ["TELEGRAM_CHAT_ID"], text=text[:TELEGRAM_LIMIT])
+def send_status(text: str, db=None, key: str | None = None, today: str | None = None) -> bool:
+    """Plain warning message (failed / blocked runs).
+
+    With *db* and *key* it goes through the once-a-day guard: several failed runs
+    on the same day send one warning (the dashboard's Run log has every run)."""
+    if not configured():
+        return False
+    if db is not None and key:
+        return _once(db, f"status:{key}:{today or date.today().isoformat()}", text, html=False)
+    return bool(api("sendMessage", chat_id=os.environ["TELEGRAM_CHAT_ID"], text=text[:TELEGRAM_LIMIT]))
 
 
 # ------------------------------------------------------------------ health
