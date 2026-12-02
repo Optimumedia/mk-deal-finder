@@ -54,6 +54,13 @@ Windows Task Scheduler on your PC (12:15 and 16:45, plus catch-up) → run_local
 
 **"Under market"** means asking €/m² compared with the median of similar listings in the same district, falling back to city and then country when there are too few comparables. Each deal says which level it was compared against. Asking prices run above final sale prices, so treat discounts as a lead to check, not a fact.
 
+**Price trends** (Market prices tab) help time an offer: weekly median asking €/m² for Skopje flats
+by municipality, flats in Ohrid, Bitola, Tetovo, Kumanovo and Struga, land in Skopje and Ohrid, land at 700 m+
+and weekend houses, using the same rules as the medians (duplicates merged, one-off sightings and implausible
+prices left out). It also shows new ads, ads taken down and the share of ads that cut their price each week.
+A trend is only called after 6 weeks with at least 15 ads each; until then it says "too early to tell".
+"Flat (±2%)" means the change is within the week-to-week noise. Built by `scraper/trends.py`.
+
 ## Why it runs on your PC, not on GitHub
 
 Reklama5's Cloudflare protection answers requests from GitHub's data-centre servers with

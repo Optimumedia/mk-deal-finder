@@ -204,6 +204,49 @@ class BehaviourTests(unittest.TestCase):
         self.assertEqual(r["none"], "too few similar ads to judge the price")
         self.assertIn("based on 12 plots — rough guide", r["card"])
 
+    def test_price_trends_render_accessibly_and_honestly(self):
+        weeks = ["2026-10-05", "2026-10-12", "2026-10-19", "2026-10-26", "2026-11-02", "2026-11-09", "2026-11-16",
+                 "2026-11-23", "2026-11-30"]
+        flat = {"key": "flats:Скопје:Скопје Центар", "label": "Skopje Centar flats",
+                "w": [[2550, 160, 2.0, 3.0]] * 8 + [[2500, 150, 6.0, 4.0]],
+                "v": {"dir": "flat", "pct": -0.4, "band": 1, "weeks": 9},
+                "text": "Skopje Centar flats: asking prices flat over 9 weeks (±1%); 6% of ads cut their price this week."}
+        early = {"key": "land:700", "label": "Land at 700 m+",
+                 "w": [[None, 9, None, None]] * 5 + [[25, 16, 0.0, 30.0]] * 4,
+                 "v": {"dir": "early", "weeks": 4, "need": 6},
+                 "text": "Land at 700 m+: too early to tell (4 of the 6 weeks needed have enough ads)."}
+        down = dict(flat, label="Bitola flats", v={"dir": "down", "pct": -3.4, "band": 2, "weeks": 9}, text="x")
+        T = {"weeks": weeks, "partial": True, "baseline": True, "min_n": 15, "min_weeks": 6,
+             "counts": [[w, 0 if i == 0 else 400, 300, 6400, 1.5] for i, w in enumerate(weeks)], "groups": [flat, early, down]}
+        j = json.dumps(T, ensure_ascii=False)
+        r = self.run_js({"html": f"trendsHtml({j})", "none": "trendsHtml(undefined) + trendsHtml({weeks:[]})",
+                         "pill_down": f"trendPill({json.dumps(down['v'])})",
+                         "gap": "sparkSvg([10, null, 12, 13])", "empty": "sparkSvg([null, null])"})
+        h = r["html"]
+        self.assertEqual(r["none"], "")
+        self.assertIn("Asking prices flat over 9 weeks (±1%); 6% of ads cut their price this week.", h)
+        self.assertIn("Flat ±1%", h)
+        self.assertIn("Too early to tell", h)
+        self.assertIn("2,500 €/m²", h)
+        self.assertIn("25 €/m²", h)                                    # land medians keep their scale
+        # every chart is an image with its numbers in words; weeks with too few ads say so
+        self.assertEqual(h.count('role="img"'), 3 + 3)                  # 3 activity sparklines + 3 cards
+        self.assertIn("5 Oct too few ads", h)
+        self.assertIn("Skopje Centar flats, median asking € per m² by week: 5 Oct 2,550 €", h)
+        self.assertIn("<caption", h)
+        # the running week is left out of the activity counts (removals show after 3 days)
+        self.assertIn("week of 23 Nov", h)
+        self.assertIn("New ads by week: 5 Oct not yet known", h)       # tracking began: not "0 new"
+        self.assertIn("Falling −3%", r["pill_down"])
+        self.assertEqual(r["gap"].count("M"), 2)                       # a gap, not a line through the missing week
+        self.assertEqual(r["empty"], "")
+
+    def test_price_trend_styles_work_in_dark_mode(self):
+        for cls in (".trd-card", ".trd-spark path", ".pill.trd-move"):
+            self.assertIn(cls + "{", HTML)
+        css = re.search(r"/\* weekly price trends.*?\n(.*?)\n\.status", HTML, re.S).group(1)
+        self.assertNotRegex(css, r"#[0-9a-fA-F]{3,6}\b")               # colours come from theme tokens only
+
 
 if __name__ == "__main__":
     unittest.main()

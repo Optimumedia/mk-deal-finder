@@ -538,6 +538,26 @@ td .utils{flex-wrap:nowrap;gap:4px}
 .sw{width:14px;height:10px;border-radius:2px;display:inline-block;background:var(--bar)}
 .sw.weak{background:var(--bar-weak)}
 .sw.ref{background:none;border-top:2px dashed var(--ink);height:0;width:16px}
+/* weekly price trends (Market prices tab) */
+.trd-intro{color:var(--ink-2);font-size:14px;margin:0 0 var(--s4);max-width:760px}
+.trd-kpis{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:var(--s3);margin-bottom:var(--s4)}
+.trd-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:var(--s3);align-items:start}
+.trd-kpis .kpi{padding:var(--s3)}
+.pill.trd-move{background:var(--accent-soft);color:var(--accent-text)}
+.trd-card{background:var(--surface);border:1px solid var(--line);border-radius:var(--r-m);padding:var(--s3) var(--s4);box-shadow:var(--shadow-1);min-width:0}
+.trd-head{display:flex;justify-content:space-between;align-items:flex-start;gap:var(--s2)}
+.trd-card h4{font-size:15px;font-weight:700;margin:0;line-height:1.3}
+.trd-val{font-size:13px;color:var(--ink-3);margin-top:2px}
+.trd-val b{color:var(--ink);font-size:15px;font-variant-numeric:tabular-nums}
+.trd-spark{display:block;width:100%;height:auto;margin-top:var(--s2);overflow:visible}
+.trd-spark path{fill:none;stroke:var(--bar);stroke-width:2;stroke-linejoin:round;stroke-linecap:round}
+.trd-spark circle{fill:var(--bar)}
+.trd-spark circle.last{fill:var(--surface);stroke:var(--bar);stroke-width:2}
+.trd-axis{display:flex;justify-content:space-between;font-size:11px;color:var(--ink-3)}
+.trd-txt{font-size:13px;color:var(--ink-2);margin:var(--s2) 0 0}
+.trd-det summary{cursor:pointer;color:var(--accent-text);font-weight:600;font-size:13px;margin-top:var(--s2)}
+.trd-det table{font-size:12px;margin-top:var(--s1)}
+.trd-det th,.trd-det td{padding:3px 6px;position:static;text-transform:none;letter-spacing:0}
 
 .status{display:inline-flex;align-items:center;gap:6px;font-weight:600}
 .foot{max-width:var(--maxw);margin:0 auto;padding:0 var(--s4) var(--s10);color:var(--ink-3);font-size:12px}
@@ -1528,6 +1548,7 @@ function renderMarket(){
   $("#main").innerHTML = `
     <div class="pagehead"><div><div class="eyebrow">Yardstick</div><h2>Market prices</h2>
       <p>Median asking price per m² from every listing seen recently. This is the benchmark the researchers use to decide what's “under market”. Asking prices are usually above final sale prices.</p></div></div>
+    ${trendsHtml(DATA.trends)}
     ${sets.length ? `<figure class="chartcard" style="margin:0">
       <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:12px">
         <h3 style="font-size:17px" id="chartTitle">Median € per m² by city</h3>
@@ -1593,6 +1614,69 @@ function drawMTable(rows){
       <td class="n">${esc((x.median_ppm2 < 50 ? nf1 : nf0).format(x.median_ppm2))} €${x.deal === "rent" ? "<span style='color:var(--ink-3)'>/mo</span>" : ""}</td><td class="n">${nf0.format(x.samples ?? 0)}${(x.samples ?? 0) < 20 ? ` <span class="pill warn" title="Few listings — less reliable" style="font-size:11px;padding:0 6px">few</span>` : ""}</td></tr>`).join("")}</tbody></table></div>`
     : `<div class="empty"><p>No rows match.</p></div>`;
   $$("[data-ms]").forEach(b => b.onclick = () => { const id = b.dataset.ms; if (mkState.sort === id) mkState.dir = -mkState.dir; else { mkState.sort = id; mkState.dir = (id === "city" || id === "kind" || id === "deal") ? 1 : -1; } drawMTable(rows); $(`[data-ms="${id}"]`)?.focus(); });
+}
+
+/* ---------- weekly price trends (data.json "trends", built by scraper/trends.py) ---------- */
+const TR_DIR = {up:"Rising", down:"Falling", flat:"Flat"};
+const trWeek = iso => new Date(iso + "T00:00:00Z").toLocaleDateString("en-GB", {day:"numeric", month:"short", timeZone:"UTC"});
+// Small line chart: one point per week, a gap where a week had too few ads. minSpan keeps the
+// y-range at least that share of the level, so a 1% wobble doesn't look like a cliff.
+function sparkSvg(vals, o = {}){
+  const W = 240, H = o.h || 52, P = 5;
+  const pts = vals.map((v, i) => [i, v]).filter(p => isNum(p[1]));
+  if (!pts.length) return "";
+  let lo = Math.min(...pts.map(p => p[1])), hi = Math.max(...pts.map(p => p[1]));
+  if (o.zero) lo = 0;
+  if (o.minSpan) { const mid = (lo + hi) / 2, half = Math.max((hi - lo) / 2, Math.abs(mid) * o.minSpan / 2); lo = o.zero ? 0 : mid - half; hi = o.zero ? Math.max(hi, 1) : mid + half; }
+  if (hi === lo) { hi += 1; lo = o.zero ? 0 : lo - 1; }
+  const x = i => P + (vals.length > 1 ? i * (W - 2 * P) / (vals.length - 1) : (W - 2 * P) / 2);
+  const y = v => H - P - (v - lo) / (hi - lo) * (H - 2 * P);
+  let d = "", prev = -2;
+  for (const [i, v] of pts) { d += (i === prev + 1 ? "L" : "M") + x(i).toFixed(1) + " " + y(v).toFixed(1); prev = i; }
+  const li = pts[pts.length - 1][0];
+  return `<svg class="trd-spark" viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(o.label || "")}"><path d="${d}"/>${pts.map(([i, v]) =>
+    `<circle cx="${x(i).toFixed(1)}" cy="${y(v).toFixed(1)}" r="${i === li ? 3.5 : 2}"${i === li ? ' class="last"' : ""}/>`).join("")}</svg>`;
+}
+function trendPill(v){
+  if (!v || v.dir === "early" || !TR_DIR[v.dir]) return `<span class="pill warn">Too early to tell</span>`;
+  if (v.dir === "flat") return `<span class="pill muted">Flat ±${esc(v.band)}%</span>`;
+  return `<span class="pill trd-move"><span aria-hidden="true">${v.dir === "up" ? "↑" : "↓"}</span>${TR_DIR[v.dir]} ${v.pct > 0 ? "+" : "−"}${Math.abs(Math.round(v.pct))}%</span>`;
+}
+// "Skopje Centar flats: asking prices flat …" → "Asking prices flat …" (the card title already names it)
+function trendText(g){ let t = String(g.text || ""); if (t.startsWith(g.label + ": ")) t = t.slice(g.label.length + 2); return t.charAt(0).toUpperCase() + t.slice(1); }
+function trendCard(g, ws){
+  const f = m => (m < 100 ? nf1 : nf0).format(m);
+  const meds = (g.w || []).map(p => p && isNum(p[0]) ? p[0] : null);
+  const li = meds.reduce((a, m, i) => m != null ? i : a, -1);
+  const label = `${g.label}, median asking € per m² by week: ` + ws.map((w, i) => `${trWeek(w)} ${meds[i] != null ? f(meds[i]) + " €" : "too few ads"}`).join("; ");
+  const rows = ws.map((w, i) => { const p = g.w[i] || []; return `<tr><td>${esc(trWeek(w))}</td><td class="n">${meds[i] != null ? esc(f(meds[i])) + " €" : "—"}</td><td class="n">${nf0.format(p[1] ?? 0)}</td><td class="n">${isNum(p[2]) ? esc(nf1.format(p[2])) + "%" : "—"}</td></tr>`; }).join("");
+  return `<article class="trd-card"><div class="trd-head"><h4>${esc(g.label)}</h4>${trendPill(g.v)}</div>
+    <div class="trd-val">${li >= 0 ? `<b>${esc(f(meds[li]))} €/m²</b> · week of ${esc(trWeek(ws[li]))}` : "Not enough ads in any week yet"}</div>
+    ${sparkSvg(meds, {minSpan:0.1, label})}
+    ${ws.length ? `<div class="trd-axis" aria-hidden="true"><span>${esc(trWeek(ws[0]))}</span><span>${esc(trWeek(ws[ws.length - 1]))}</span></div>` : ""}
+    <p class="trd-txt">${esc(trendText(g))}</p>
+    <details class="trd-det"><summary>Weekly numbers</summary><div class="tablewrap"><table><caption class="sr">${esc(g.label)}: weekly median asking price</caption>
+      <thead><tr><th scope="col">Week of</th><th scope="col" class="n">€/m²</th><th scope="col" class="n">Ads</th><th scope="col" class="n">Cut price</th></tr></thead><tbody>${rows}</tbody></table></div></details></article>`;
+}
+function trendsHtml(T){
+  if (!T || !Array.isArray(T.weeks) || !T.weeks.length || !Array.isArray(T.groups)) return "";
+  const ws = T.weeks, C = T.counts || [], n = ws.length;
+  // the running week is incomplete (removals only show after 3 days) and the first week is when tracking began
+  const done = i => !(T.partial && i === n - 1);
+  const col = (j, skipBase) => C.map((c, i) => done(i) && !(skipBase && T.baseline && i === 0) && isNum(c[j]) ? c[j] : null);
+  const kpi = (title, vals, fmt, sub) => { const li = vals.reduce((a, v, i) => v != null ? i : a, -1);
+    if (li < 0) return "";
+    return `<div class="kpi"><div class="k">${title}</div><div class="v">${fmt(vals[li])}</div><div class="s">week of ${esc(trWeek(ws[li]))}${sub ? " · " + sub(li) : ""}</div>
+      ${sparkSvg(vals, {zero:true, h:36, label:`${title} by week: ` + ws.map((w, i) => `${trWeek(w)} ${vals[i] != null ? fmt(vals[i]) : "not yet known"}`).join("; ")})}</div>`; };
+  const kp = [kpi("New ads", col(1, true), v => nf0.format(v)),
+              kpi("Taken down", col(2), v => nf0.format(v)),
+              kpi("Price cuts", col(4), v => nf1.format(v) + "%", i => `of ${nf0.format(C[i][3])} ads`)].join("");
+  return `<section class="section" style="margin-top:0;margin-bottom:var(--s8)" aria-labelledby="trdTitle">
+    <div class="sechead"><h3 id="trdTitle">Price trends, week by week</h3><span class="sub">${n} week${n === 1 ? "" : "s"} of data</span></div>
+    <p class="trd-intro">When to make an offer: each line is the median asking € per m² of the ads on the market that week, with duplicates merged (same rules as the medians below). A trend is only called after ${esc(T.min_weeks)} weeks with at least ${esc(T.min_n)} ads each; until then it says “too early to tell”. Moves inside the ± are noise. Asking prices, not sale prices.</p>
+    ${kp ? `<div class="trd-kpis">${kp}</div>` : ""}
+    ${T.groups.length ? `<div class="trd-grid">${T.groups.map(g => trendCard(g, ws)).join("")}</div>` : `<div class="empty"><p>Not enough ads yet to draw any trend.</p></div>`}
+  </section>`;
 }
 
 /* ================= RUN LOG ================= */
