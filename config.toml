@@ -293,8 +293,15 @@ enabled = true
 per_run = 150                  # changed listings read per run (~8 min)
 backfill_per_run = 250         # until the first run succeeds
 
-[stb]                          # Stopanska banka — property the bank owns and sells (monthly "Образец ИП"
-enabled = true                 # spreadsheet, ~17 items, prices in €). 2 requests per run.
+[banks]                        # Banks' monthly "Образец ИП" lists of property they took over from bad
+                               # loans and now sell (a National Bank rule). 2 requests per bank per run;
+                               # a bank that fails is skipped, the run goes on.
+stb = true                     # Stopanska banka: XLSX, ~17 items, prices in €
+ttk = true                     # TTK Banka: PDF, ~7 items, prices in denars (converted at [market].mkd_per_eur)
+sparkasse = true               # Sparkasse: PDF, ~7 items, but most say "price set later": those are skipped
+# Not used (checked 2026-12-02): Komercijalna (kb.mk terms forbid copying without written consent),
+# ProCredit (terms forbid reproducing the content), NLB (robots.txt blocks the listing data service),
+# Silk Road (robots.txt blocks .pdf/.xlsx), UniBank (HTML list without prices), Halkbank / CKB (no list found).
 
 [notify]
 # Dashboard label: a deal scoring this or more with facts still to check is "❓ Needs info".

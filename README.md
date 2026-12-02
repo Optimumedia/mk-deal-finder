@@ -153,6 +153,10 @@ Open the dashboard locally with `python -m http.server -d docs 8000`, then go to
 | Reklama5.mk (mobile site) | ✅ used. robots.txt allows crawling, about 3 s between requests |
 | KIRSM (kirm.mk), the bailiffs' register | ✅ used. Public official register, plain HTML, about 7 pages a run |
 | novelestate.com, nedviznosti.com.mk | 🔧 being added (large Skopje rental stock; sitemap + structured data) |
+| Banks' "Образец ИП" lists (property they took over and sell) | ✅ Stopanska (XLSX, €), TTK (PDF, denars → €), Sparkasse (PDF; rows still "price set later" are skipped). 2 requests per bank, `[banks]` in config.toml. Staff contacts and co-owners' names are never stored |
+| Komercijalna, ProCredit banks | ⛔ their site terms forbid copying / reproducing the content |
+| NLB, Silk Road banks | ⛔ robots.txt blocks the list (NLB's data service, Silk Road's PDF/XLSX files) |
+| UniBank, Halkbank, CKB | ⛔ UniBank lists no prices; no public list found at Halkbank; CKB's site didn't answer |
 | Facebook, Instagram, Viber | ⛔ login required and terms forbid scraping. Forward posts to the bot instead |
 | mojdom.mk | ⛔ terms explicitly forbid scraping |
 | Pazar3.mk | ⛔ not used. Answers automated requests with a Cloudflare bot challenge |

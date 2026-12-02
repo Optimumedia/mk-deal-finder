@@ -13,7 +13,8 @@ from pathlib import Path
 # The scheduled times on the PC (local time). setup_schedule.ps1 registers the same.
 SLOTS = ("12:15", "16:45")
 SOURCE_LABELS = {"reklama5": "Reklama5", "kirsm": "bailiff register (KIRSM)", "novel": "novelestate.com",
-                 "nedviznosti": "nedviznosti.com.mk"}
+                 "nedviznosti": "nedviznosti.com.mk", "stb": "Stopanska banka list",
+                 "ttk": "TTK Banka list", "sparkasse": "Sparkasse list"}
 # Sources whose item count legitimately swings to ~0 (sitemap: only changed pages are read).
 # For these only "could not load a single page" counts as broken.
 VOLATILE = {"nedviznosti"}
