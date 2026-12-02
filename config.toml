@@ -265,6 +265,17 @@ kinds = ["apartment", "house", "land"]
 min_price_eur = 1000
 max_premium = 0.30             # hide sales starting >30% above the city median
 suspicious_appraisal_gap = 0.35  # appraisal this far under asking → ⚠ likely a problem asset
+# Honest comparison: all-in cost (start + tax + fees + reserves) vs what similar property sells for.
+transfer_tax = 0.04            # property transfer tax is 2–4% by municipality: assume the worst
+buyer_fees_eur = 300           # cadastre registration, notice copies
+occupancy_reserve = 0.05       # of the start price, when the notice doesn't say it is vacant (eviction
+occupancy_reserve_min_eur = 1500   # through the bailiff takes months and a lawyer)
+unseen_condition_eur_m2 = 100  # flats / houses can't be inspected before the sale: refresh budget
+asking_to_sale = 0.92          # asking prices sit ~8% above what actually sells
+full_marks_discount = 0.35     # all-in discount that earns the full price score
+# 💎 / 🔥 also need a local comparison (Skopje: the municipality from "КО …" in the notice):
+top.exceptional = { comps = 20, discount = 0.20 }
+top.once = { comps = 40, discount = 0.30, vacant = true, notice_text = true }
 # Sales of a share only ("1/6 идеален дел") look absurdly cheap but make you a
 # co-owner with strangers. Hidden unless you switch this on.
 include_partial_shares = false
