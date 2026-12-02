@@ -267,5 +267,20 @@ class SlowRequestTests(unittest.TestCase):
         self.assertEqual((st["requests"], st["failed"], st["slow"]), (2, 1, 2))
 
 
+class StepTimerTests(unittest.TestCase):
+    def test_summary_names_each_step_and_spots_waiting(self):
+        import time
+        t = ops.StepTimer()
+        self.assertEqual(t("work", lambda x: x + 1, 1), 2)
+        t.note("3 ads")
+        t("wait", time.sleep, 0.2)                   # sleeping = wall time without CPU time
+        s = t.summary()
+        self.assertTrue(s.startswith("startup "))
+        self.assertIn("work 0.0 s (3 ads)", s)
+        self.assertIn("wait 0.2 s", s)
+        self.assertGreater(t.idle(), 0.15)
+        self.assertEqual(ops._secs(78 * 60), "78 min")
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -268,18 +268,46 @@ def scrape_lists(db: DB, http: PoliteSession, cfg: dict, full: bool, max_pages_o
         log.info("%-28s pages so far %4d  new %4d  price changes %3d", name, stats["pages"], stats["new"], stats["changed"])
 
 
+_NORM_COLS = ("source", "kind", "deal", "title", "description", "address", "fields", "price_eur", "price_note",
+              "area_m2", "utilities", "land_type", "elevation", "elevation_src")
+
+
+def rules_fingerprint(mkd_per_eur: float) -> str:
+    """Changes whenever the text rules renormalise() applies change (text.py, or the
+    run.py helpers it calls), so an edited rule re-reads every stored ad once."""
+    import hashlib
+    import inspect
+    from . import text
+    h = hashlib.sha1(inspect.getsource(text).encode())
+    for fn in (renormalise, land_area, reconcile_text_price, _deal_for):
+        h.update(inspect.getsource(fn).encode())
+    h.update(f"{_PLACEHOLDER.pattern}|{reklama5.SOURCE}|{mkd_per_eur}".encode())
+    return h.hexdigest()[:16]
+
+
+def _norm_key(rules: str, r) -> str:
+    import hashlib
+    return hashlib.sha1(repr((rules, *(r[c] for c in _NORM_COLS))).encode()).hexdigest()[:16]
+
+
 def renormalise(db: DB, cfg: dict) -> dict:
-    """Re-read every stored description with the current rules: price, plot size,
+    """Re-read stored descriptions with the current rules: price, plot size,
     utilities, land type and altitude stated in the text. Cheap, no network; runs
     at the start of each run so parser improvements reach ads collected earlier
-    (detail pages of old ads are rarely read again)."""
+    (detail pages of old ads are rarely read again).
+
+    Each ad remembers a key of (rules fingerprint, its inputs) from the last pass, so
+    only new / changed ads are parsed — unless a rule changed, then all of them once.
+    (Re-parsing all ~17k every run cost ~10 s of CPU, twice a day, for nothing.)"""
     import json
     stats = {"price": 0, "wanted": 0, "area": 0, "utilities": 0, "land_type": 0, "altitude": 0}
     mkd = cfg["market"]["mkd_per_eur"]
-    rows = db.conn.execute(
-        "SELECT id, source, kind, deal, title, description, address, fields, price_eur, price_note, area_m2, "
-        "utilities, land_type, elevation, elevation_src FROM listings "
-        "WHERE description IS NOT NULL AND description != '' AND deal != 'auction'").fetchall()
+    rules = rules_fingerprint(mkd)
+    cols = ", ".join(_NORM_COLS)
+    where = "WHERE description IS NOT NULL AND description != '' AND deal != 'auction'"
+    rows = [r for r in db.conn.execute(f"SELECT id, norm_key, {cols} FROM listings {where}")
+            if r["norm_key"] != _norm_key(rules, r)]
+    stats["checked"] = len(rows)
     for r in rows:
         title = r["title"] or ""
         if (desc := redact(r["description"])) != r["description"]:
@@ -314,9 +342,18 @@ def renormalise(db: DB, cfg: dict) -> dict:
         if alt and (r["elevation_src"] != "text" or r["elevation"] != alt):
             db.conn.execute("UPDATE listings SET elevation=?, elevation_src='text' WHERE id=?", (alt, r["id"]))
             stats["altitude"] += 1
+    # Remember what each ad looks like now, so the next run skips it until it (or a rule) changes.
+    ids = [r["id"] for r in rows]
+    for i in range(0, len(ids), 900):
+        chunk = ids[i:i + 900]
+        now_rows = db.conn.execute(f"SELECT id, {cols} FROM listings WHERE id IN ({','.join('?' * len(chunk))})",
+                                   chunk).fetchall()
+        db.conn.executemany("UPDATE listings SET norm_key=? WHERE id=?",
+                            [(_norm_key(rules, r), r["id"]) for r in now_rows])
     db.conn.commit()
-    if any(stats.values()):
-        log.info("re-read descriptions with current rules: %s", ", ".join(f"{v} {k}" for k, v in stats.items()))
+    fixed = {k: v for k, v in stats.items() if k != "checked"}
+    if any(fixed.values()):
+        log.info("re-read descriptions with current rules: %s", ", ".join(f"{v} {k}" for k, v in fixed.items()))
     return stats
 
 
@@ -688,9 +725,11 @@ def main(argv=None) -> int:
         return 3
     counter = ops.Counter()
     logging.getLogger().addHandler(counter)
+    ops.keep_awake()                 # no idle sleep mid-run (a sleeping PC pauses the run for hours)
     try:
         return _run(args, cfg, counter)
     finally:
+        ops.keep_awake(False)
         logging.getLogger().removeHandler(counter)
         lock.release()
 
@@ -698,10 +737,15 @@ def main(argv=None) -> int:
 def _run(args, cfg: dict, counter) -> int:
     import time as _time
     from . import ops
+    import os as _os
     t_start = _time.monotonic()
-    notify.load_settings()
+    # First line of every run, so the log shows when Python really started and each
+    # startup step below is timed: a silence before "run #N" is always explained.
+    log.info("starting (pid %d)", _os.getpid())
+    timed = ops.StepTimer()
+    timed("settings", notify.load_settings)
     sc = cfg["scraper"]
-    db = DB(args.db)
+    db = timed("open DB", DB, args.db)
     first_run = not db.has_completed_run()     # backfill until one run has succeeded
     # Full sweep once a day: whenever the last one is older than ~20 h — so a PC
     # that slept through the morning slot still gets its full sweep when it wakes up.
@@ -709,8 +753,14 @@ def _run(args, cfg: dict, counter) -> int:
     full = args.full or first_run or (not args.quick and (since is None or since >= sc["full_sweep_every_hours"]))
     mode = "rescore" if args.no_scrape else ("full" if full else "quick")
 
-    renormalise(db, cfg)
-    run_id = db.start_run()
+    norm = timed("re-read descriptions", renormalise, db, cfg)
+    timed.note(f"{norm['checked']:,} new/changed ads" if isinstance(norm, dict) and "checked" in norm else "")
+    run_id = timed("start run", db.start_run)
+    log.info(timed.summary())
+    if timed.idle() > 120:
+        log.warning("startup took %s but only %.0f s of that was work: the process was paused "
+                    "(PC asleep / Modern Standby) or waiting on a lock or the disk",
+                    ops._secs(timed.wall()), timed.wall() - timed.idle())
     started = db.run_started(run_id)
     status, message, stats, details = "ok", "", {"pages": 0, "new": 0, "changed": 0}, 0
     sources: dict = {}

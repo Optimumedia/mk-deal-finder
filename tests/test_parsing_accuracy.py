@@ -220,6 +220,25 @@ class StoredAdsAreReread(unittest.TestCase):
         self.assertEqual(tuple(db.conn.execute(
             "SELECT price_eur, price_note FROM listings WHERE id='reklama5:1'").fetchone()), (80000, None))
 
+    def test_renormalise_skips_unchanged_ads(self):
+        from unittest import mock
+        from scraper import run
+        db, cfg = self.db, {"market": {"mkd_per_eur": 61.5}}
+        for sid in ("1", "2", "3"):
+            db.upsert_card(self._card(sid, 74000.0), "2026-11-20T06:00:00")
+            db.apply_detail(f"reklama5:{sid}", {"description": "CENA 1400 EVRA SO VKLUCENO DDV.",
+                                                "utilities": U(None, None, None), "fields": {}}, "2026-11-20T06:10:00")
+        db.conn.commit()
+        self.assertEqual(renormalise(db, cfg)["checked"], 3)
+        self.assertEqual(renormalise(db, cfg)["checked"], 0)          # nothing changed: nothing parsed
+        db.conn.execute("UPDATE listings SET description='Stan 70 m2, kontakt 070 123 456' WHERE id='reklama5:2'")
+        self.assertEqual(renormalise(db, cfg)["checked"], 1)          # a re-read detail page: that ad only
+        self.assertNotIn("070", db.conn.execute("SELECT description FROM listings WHERE id='reklama5:2'").fetchone()[0])
+        self.assertEqual(renormalise(db, cfg)["checked"], 0)          # its own fix doesn't count as a change
+        with mock.patch.object(run, "rules_fingerprint", return_value="new-rules"):
+            self.assertEqual(renormalise(db, cfg)["checked"], 3)      # a rule changed: everything once
+        self.assertEqual(renormalise(db, cfg)["checked"], 3)          # and back
+
     def test_reread_without_pin_keeps_the_known_pin(self):
         db = self.db
         db.upsert_card(self._card("3", 50000.0, kind="land", area=800.0, title="Плац"), "2026-11-20T06:00:00")

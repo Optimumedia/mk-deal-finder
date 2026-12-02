@@ -90,7 +90,8 @@ MIGRATIONS = {"auction_date": "TEXT", "auction_round": "INTEGER", "extra": "TEXT
               "ohrid_km": "REAL", "ohrid_min": "REAL",
               "renewed": "TEXT",                                # last renewal date shown on the card
               "gone_at": "TEXT",                                # the ad page returned 404
-              "sold": "INTEGER"}                                # ad text says sold / rented
+              "sold": "INTEGER",                                # ad text says sold / rented
+              "norm_key": "TEXT"}                               # rules + inputs renormalise() last saw
 # Run health (added 2026-11): how long it took, warnings, per-source counts and
 # a plain-language note when a source returned far fewer ads than usual.
 RUN_MIGRATIONS = {"mode": "TEXT",              # 'full' | 'quick' | 'rescore'

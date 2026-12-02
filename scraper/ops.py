@@ -78,6 +78,57 @@ class RunLock:
         self.release()
 
 
+def keep_awake(on: bool = True) -> None:
+    """Ask Windows not to idle-sleep the PC while a run is going (a full sweep takes
+    ~30 min). Released by Windows when the process ends. No-op elsewhere / on failure.
+    It does not stop a sleep the user starts (lid, power button)."""
+    if os.name != "nt":
+        return
+    try:
+        import ctypes
+        ES_CONTINUOUS, ES_SYSTEM_REQUIRED = 0x80000000, 0x00000001
+        ctypes.windll.kernel32.SetThreadExecutionState(ES_CONTINUOUS | (ES_SYSTEM_REQUIRED if on else 0))
+    except Exception:
+        pass
+
+
+class StepTimer:
+    """Wall-clock and CPU seconds per startup step, for one log line that explains
+    any silence before the run starts. A step whose wall time is far above its CPU
+    time was waiting: the PC asleep (Modern Standby pauses the process), a lock, disk."""
+
+    def __init__(self):
+        import time
+        self._time = time
+        self.steps: list[tuple[str, float, float, str]] = []
+
+    def __call__(self, name: str, fn, *a, **kw):
+        t, c = self._time.monotonic(), self._time.process_time()
+        try:
+            return fn(*a, **kw)
+        finally:
+            self.steps.append((name, self._time.monotonic() - t, self._time.process_time() - c, ""))
+
+    def note(self, extra: str) -> None:
+        if self.steps:
+            n, w, c, _ = self.steps[-1]
+            self.steps[-1] = (n, w, c, extra)
+
+    def wall(self) -> float:
+        return sum(s[1] for s in self.steps)
+
+    def idle(self) -> float:
+        return sum(max(0.0, s[1] - s[2]) for s in self.steps)
+
+    def summary(self) -> str:
+        parts = [f"{n} {_secs(w)}" + (f" ({x})" if x else "") for n, w, _, x in self.steps]
+        return f"startup {_secs(self.wall())}: " + ", ".join(parts)
+
+
+def _secs(s: float) -> str:
+    return f"{s:.1f} s" if s < 120 else f"{s / 60:.0f} min"
+
+
 # ----------------------------------------------------------------- catch-up
 def _parse(ts: str) -> datetime:
     d = datetime.fromisoformat(ts)
