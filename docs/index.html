@@ -494,6 +494,9 @@ td .utils{flex-wrap:nowrap;gap:4px}
 .mrow .mv{font-weight:600;text-align:right;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
 .mrow .mh{grid-column:1/-1;font-size:12px;color:var(--ink-3)}
 .mrow.hl{background:var(--accent-soft)}
+.mrow .whyoff{grid-column:1/-1;margin:2px 0 0;padding-left:18px;font-size:13px;color:var(--ink-2)}
+.mrow .whyoff li{margin:1px 0}
+.unc.where{white-space:normal;text-align:left}
 .urow{display:flex;gap:var(--s3);align-items:flex-start;padding:10px 14px;border-bottom:1px solid var(--line);font-size:14px}
 .urow:last-child{border-bottom:0}
 .urow .ui{flex:none;width:28px;height:28px;border-radius:8px;display:grid;place-items:center;background:var(--surface-2);font-weight:700}
@@ -665,11 +668,27 @@ const SCOPE = {
 SCOPE.area = SCOPE.district; SCOPE.country = SCOPE.national;
 function cmpScope(i){ const ca = String((i.metrics || {})["Compared against"] || ""); let m = /\((district|city|national|country|area)\)/i.exec(ca);
   if (m) return SCOPE[m[1].toLowerCase()]; if (/700 m\+/.test(ca)) return SCOPE.alt;
+  m = /^(district|city|national|country|area)\b/i.exec(ca); if (m) return SCOPE[m[1].toLowerCase()];   // flip: "city · under 100 m² · 26 listings"
   for (const r of i.reasons || []) { m = /\bbelow (?:the )?(?:\S+ )?(district|city|area|national|country) median/i.exec(r); if (m) return SCOPE[m[1].toLowerCase()]; if (/median of 700 m\+ plots/i.test(r)) return SCOPE.alt; }
   return SCOPE.unknown; }
 function underTxt(i, pct){ if (pct == null) return null; const n = compsOf(i); const s = cmpScope(i);
   return `${Math.abs(pct)}% ${pct < 0 ? "above" : "under"} ${s.w}${isNum(n) ? ` (${nf0.format(n)} listings)` : ""}`; }
+// How far to trust the typical asking price: few comparables or a town-wide median make it a rough guide.
+// Only says what "Compared against" / comps actually carry — nothing is invented.
+const FEW_COMPS = 20;
+function cmpHint(i){ const ca = String((i.metrics || {})["Compared against"] || "");
+  if (/too few/i.test(ca)) return {short:"too few similar ads to judge the price", tip:"Not enough similar ads nearby for a fair typical price — compare a few listings by hand"};
+  const n = compsOf(i); const s = cmpScope(i); const what = isPlotKind(i) || /plots/i.test(ca) ? "plots" : "listings";
+  if (isNum(n) && n < FEW_COMPS) return {short:`based on ${nf0.format(n)} ${n === 1 ? what.slice(0, -1) : what} — rough guide`,
+    tip:`The typical asking price comes from only ${n} similar ${what}${s === SCOPE.city ? " across the whole city" : ""} — treat the discount as a rough guide`};
+  if (s === SCOPE.city || s === SCOPE.national) return {short:`compared ${s === SCOPE.city ? "city-wide" : "nationwide"} — rough guide`,
+    tip:`Compared with ${s.tip}${isNum(n) ? ` (${n} ${what})` : ""}`};
+  return null; }
 const isPlotKind = i => i && (i.kind === "land" || i.kind === "house" || i.kind === "weekend_house");
+// Motivated: how far under asking the opening offer is ("8% under asking: …" from the researcher, else worked out).
+function offerPct(i){ const w = /^(\d+)% under asking/.exec(String(M(i,"Why this offer") || "")); if (w) return +w[1];
+  const off = M(i,"Opening offer"), p = M(i,"Price now") ?? i.price;
+  return isNum(off) && isNum(p) && p > 0 && off < p ? Math.round((1 - off / p) * 100) : null; }
 
 const RCFG = {
   airbnb: {
@@ -687,7 +706,7 @@ const RCFG = {
     ],
     groups:[["The result",["Est. profit / month","Margin","Payback (months)","Upfront cash"]],
             ["Income (estimated)",["Est. nightly rate","Est. occupancy","Est. revenue / month","Nightly rate based on"]],
-            ["Costs",["Rent / month","Est. costs / month"]],
+            ["Costs",["Rent / month","Est. costs / month","Max rent for"]],
             ["Location",["Rent vs market","Distance to center (km)"]]],
     highlight:["Est. profit / month"],
     checklist:[
@@ -712,7 +731,8 @@ const RCFG = {
       {h:"Utilities", v:i=>utilScore(i), f:(v,i)=>utilChip(i), num:false},
     ],
     groups:[["Price",["€/m²","Area median €/m²","Below market","Compared against","Price"]],
-            ["The plot",["Area (m²)","Land type","Region"]]],
+            ["The plot",["Area (m²)","Land type","Region"]],
+            ["Location",["Altitude (m)","To Skopje","To Ohrid"]]],
     highlight:["€/m²","Below market"],
     checklist:[
       ["Get the title deed (имотен лист)","From the Cadastre (АКН): confirm the owner and that there are no mortgages or liens."],
@@ -759,10 +779,10 @@ const RCFG = {
       {h:"ROI", v:i=>pctNum(M(i,"ROI")), f:v=>v==null?"—":v+"%"},
       {h:"Under asking", v:i=>pctNum(M(i,"Below market")), f:v=>v==null?"—":v+"%", hideM:true},
     ],
-    groups:[["The result",["Est. profit","ROI","Total cash needed","Est. market value","Gross rental yield"]],
-            ["Price vs market",["Price","€/m²","Local median €/m²","Below market"]],
+    groups:[["The result",["Est. profit","ROI","Total cash needed","Expected sale price","Months to sell est.","Gross rental yield"]],
+            ["Price vs market",["Price","€/m²","Local median €/m²","Below market","Compared against","Est. market value"]],
             ["Costs (estimated)",["Renovation est.","Buying costs est.","Selling costs + tax est.","Taxes & fees est."]],
-            ["Building",["Year built","Plot (m²)"]]],
+            ["Building",["Condition","Year built","Plot (m²)"]]],
     highlight:["Est. profit","ROI"],
     checklist:[
       ["Get the title deed (имотен лист)","Confirm the owner, the exact m² and that there are no mortgages or liens."],
@@ -774,18 +794,18 @@ const RCFG = {
   },
   motivated: {
     short:"Motivated",
-    plain:"Sellers who have cut their price, use “urgent” wording, or have been on the market for weeks. These are the ads where an offer well under the asking price has a real chance.",
+    plain:"Sellers who have cut their price, use “urgent” wording, or have been on the market for weeks. These are the ads where an offer well under the asking price has a real chance. The offer idea is 8–20% under asking, worked out from each ad's signals — open a deal to see why.",
     keyLabel:"Price cut", sortLabel:"Biggest price cut",
-    key(i){ const c = pctNum(M(i,"Price cut")); const hi = M(i,"Highest price seen"); const off = M(i,"Opening offer");
+    key(i){ const c = pctNum(M(i,"Price cut")); const hi = M(i,"Highest price seen"); const off = M(i,"Opening offer"); const op = offerPct(i);
       return {big: eur(M(i,"Price now") ?? i.price), pos:false, unit: isNum(i.ppm2) ? ppm(i.ppm2) : "", line2: c ? `−${c}% price cut` + (isNum(hi) && hi !== i.price ? ` (was ${eur(hi)})` : "") : null, line2pos: !!c,
-        subs:[["Offer idea", isNum(off) ? eur(off) : null]]}; },
+        subs:[["Offer idea", isNum(off) ? eur(off) + (op != null ? ` (${op}% under)` : "") : null, M(i,"Why this offer")]]}; },
     cols:[
       {h:"Price cut", v:i=>pctNum(M(i,"Price cut")), f:v=>v?`<span class="pos">−${v}%</span>`:"—"},
-      {h:"Offer idea", v:i=>M(i,"Opening offer"), f:eur, hideM:true},
+      {h:"Offer idea", v:i=>M(i,"Opening offer"), f:(v,i)=>isNum(v)?`<span title="${esc(M(i,"Why this offer") || "")}">${eur(v)}${offerPct(i) != null ? ` <small>(−${offerPct(i)}%)</small>` : ""}</span>`:"—", hideM:true},
       {h:"Days listed", v:i=>M(i,"Days listed") ?? i.days_listed, f:v=>isNum(v)?nf0.format(v):"—", hideM:true},
     ],
-    groups:[["Negotiation",["Price cut","Price now","Highest price seen","Opening offer"]],
-            ["Market",["vs typical price nearby","vs market","First advertised (est.)","Days since renewed","Days listed"]]],
+    groups:[["Negotiation",["Price cut","Price now","Highest price seen","Opening offer","Why this offer"]],
+            ["Market",["vs typical price nearby","On the market (est.)","Days since renewed","Price cuts seen","Earlier ads"]]],
     highlight:["Price cut","Opening offer"],
     checklist:[
       ["Get the title deed (имотен лист)","Confirm the owner and that there are no mortgages, liens or co-owners who disagree."],
@@ -835,9 +855,15 @@ const HINT = {
   "Below market":"How much cheaper per m² this is than similar listings — the next line says which ones (district, whole city or 700 m+ plots). Asking prices, not sale prices.",
   "Compared against":"Which listings the typical asking price comes from (district, whole city or 700 m+ plots) and how many — more and closer is more reliable.",
   "ROI":"Profit ÷ all cash put in (price + renovation + fees).",
-  "Est. market value":"What it would be worth at the local average €/m².",
+  "Est. market value":"What it would ask once renovated, from the typical local €/m².",
   "Gross rental yield":"Yearly rent ÷ price, if you keep it and rent it out instead.",
-  "Opening offer":"A starting point for negotiation, 15% under asking.",
+  "Opening offer":"A starting point for negotiation: 8–20% under asking, set from this ad's signals (time on the market, price cuts, urgent wording, price vs nearby). “Why this offer” shows the sum.",
+  "Why this offer":"How the opening offer was worked out for this ad. Leave room to meet the seller in the middle.",
+  "Expected sale price":"What you could realistically resell it for after the works (a bit under the typical asking price).",
+  "Months to sell est.":"How long a resale is likely to take; the money is tied up meanwhile.",
+  "Condition":"From the ad text: decides the renovation budget per m².",
+  "On the market (est.)":"How long the property has really been for sale, counting earlier ads for the same place.",
+  "Max rent for":"The highest monthly rent at which this still makes the target profit.",
   "vs market":"Asking €/m² compared with the local average.",
   "vs typical price nearby":"Asking €/m² compared with similar listings nearby (negative = cheaper).",
   "Total cash needed":"Price + renovation + buying costs: the money you need before you can resell.",
@@ -893,10 +919,35 @@ const TIER_FLOOR = [90, 80, 70, 55, 0];
 const isCapped = i => { const r = rankOf(i); return r > 0 && isNum(i.score) && i.score >= TIER_FLOOR[r - 1]; };
 function uncChips(i){ const out = []; const n = compsOf(i);
   if (isCapped(i)) out.push(`<span class="unc thin" title="Score ${i.score} would earn a higher rating, but it is held at ${esc(ratingOf(i).label)} until there is solid evidence (open questions answered, local comparison)">score ${i.score}, rating held back</span>`);
-  if (isNum(n) && n < 20) out.push(`<span class="unc thin" title="The typical asking price is based on only ${n} listings — treat the comparison with care">only ${n} ads compared</span>`);
-  if ((i.distance_approx || (!isNum(i.lat) && isPlotKind(i))) && !(hasAlt(i) && altApprox(i)) && !(hasDist(i) && i.distance_approx)) out.push(`<span class="unc approx" title="The ad has no exact map pin — location, altitude and drive times are for the town / village">${I.pin} no exact pin</span>`);
-  if (isPlotKind(i) && (!hasAlt(i) || !hasDist(i))) out.push(`<span class="unc" title="Altitude and driving distances are filled in after the next run">${I.clock} ${!hasAlt(i) && !hasDist(i) ? "altitude & distance" : !hasAlt(i) ? "altitude" : "distance"} pending</span>`);
+  const ch = cmpHint(i); if (ch) out.push(`<span class="unc thin" title="${esc(ch.tip)}">${esc(ch.short)}</span>`);
+  if (showLoc(i)) out.push(locChip(i));
+  else if ((i.distance_approx || (!isNum(i.lat) && isPlotKind(i))) && !(hasAlt(i) && altApprox(i)) && !(hasDist(i) && i.distance_approx)) out.push(`<span class="unc approx" title="The ad has no exact map pin — location, altitude and drive times are for the town / village">${I.pin} no exact pin</span>`);
+  // "Pending" only while the altitude step hasn't looked at the ad: a town-only ad never gets an altitude.
+  if (isPlotKind(i) && !locLevel(i) && (!hasAlt(i) || !hasDist(i))) out.push(`<span class="unc" title="Altitude and driving distances are filled in after the next run">${I.clock} ${!hasAlt(i) && !hasDist(i) ? "altitude & distance" : !hasAlt(i) ? "altitude" : "distance"} pending</span>`);
   return out.join(""); }
+// How precisely the place is known: exported as i.location (pin / ad / village / area / town / unknown);
+// older data without it: a map pin, or a village altitude, else not known yet.
+function locLevel(i){ if (!i) return null; if (i.location) return i.location;
+  if (isNum(i.lat) && isNum(i.lng)) return "pin"; if (i.elevation_approx) return "village"; return null; }
+const LOC_ASK = "ask the seller where exactly";
+function locInfo(i){ const l = locLevel(i); const p = i.location_place || i.elevation_place || null;
+  return ({
+    pin:{t:"exact pin", tip:"The ad has a map pin: altitude and drive times are for the plot itself."},
+    village:{t:"village (approx.)", place:p, tip:`Altitude and drive times are for ${p ? "the village " + p : "the village named in the ad"}, not the exact plot.`},
+    ad:{t:"no map pin — " + LOC_ASK, ask:true, tip:"The ad gives its altitude but no map pin, so there are no drive times."},
+    area:{t:(p ? p + " area" : "area") + " only — " + LOC_ASK, ask:true,
+      tip:"The ad names only the municipality / district: drive times are rough and there is no altitude (it can vary by hundreds of metres)."},
+    town:{t:"town only — " + LOC_ASK, ask:true,
+      tip:`The ad names only the town${p ? " (" + p + ")" : ""}, so there is no altitude or drive time — a plot “around town” could be at 250 m or 1,000 m+.`},
+    unknown:{t:"not found — " + LOC_ASK, ask:true, tip:"We couldn't place the ad from its text, so there is no altitude or drive time."},
+  })[l] || null; }
+// Plots and houses (where altitude and drive times matter), or any deal whose place is only vaguely known.
+const showLoc = i => !!locInfo(i) && (isPlotKind(i) || i._r === "land" || i._r === "weekend");
+function locChip(i){ const L = locInfo(i); if (!L) return "";
+  return `<span class="unc where${L.ask ? " thin" : locLevel(i) === "pin" ? "" : " approx"}" title="${esc(L.tip)}">${I.pin} Location: ${esc(L.t)}${L.place ? " · " + esc(L.place) : ""}</span>`; }
+function locLine(i){ const L = locInfo(i);
+  if (!L) return isPlotKind(i) ? `<p class="altline">${I.pin} <b>Location: not looked up yet</b> · altitude and drive times fill in after the next run</p>` : "";
+  return `<p class="altline">${I.pin} <b>Location: ${esc(L.t)}${L.place ? " · " + esc(L.place) : ""}</b><br><span class="ghint">${esc(L.tip)}</span></p>`; }
 function utilChips(i, compact){ const u = i.utilities; if (!u) return "";
   return `<div class="utils">${UTIL.map(([k,l]) => { const s = u[k] || "unknown";
     return `<span class="u ${esc(s)}" title="${esc(l + ": " + (UTIL_TXT[s] || s))}"><span class="sr">${esc(l)}: ${esc(UTIL_TXT[s] || s)}</span><span aria-hidden="true">${compact ? "" : esc(l) + " "}<span class="st">${compact ? esc(l[0]) : ""}${UTIL_MARK[s] || "?"}</span></span></span>`; }).join("")}</div>`; }
@@ -935,7 +986,7 @@ function distLines(i){ if (!hasDist(i)) return ""; const ap = !!i.distance_appro
   return [["To Skopje (Macedonia Square)", i.to_skopje], ["To Ohrid (centre)", i.to_ohrid]].filter(([, d]) => okDist(d))
     .map(([l, d]) => `<p class="distline">${I.car} ${esc(l)}: <b>${esc(tilde(ap, distLong(d)))}</b></p>`).join("")
     + (ap ? `<p class="distnote">Approximate: measured from the village/area — the ad has no exact pin.</p>` : ""); }
-const locLines = i => altLine(i) + distLines(i);
+const locLines = i => locLine(i) + altLine(i) + distLines(i);
 function altLine(i){ if (!hasAlt(i)) return ""; const ap = altApprox(i);
   return `<p class="altline">${I.mount} <b>${ap ? "~" : ""}${esc(nf0.format(i.elevation))} m</b> above sea level · ${i.elevation_approx ? "approximate: altitude of " + esc(i.elevation_place || "the village / area") : ap ? "approximate: the ad's map pin was unreliable — check on site" : "from the ad's map pin"}</p>`; }
 const newPill = i => i.is_new ? `<span class="pill new" title="First seen in the last 24 hours">New</span>` : "";
@@ -948,7 +999,7 @@ function keyHtml(i){ const k = cfg(i._r).key(i); const cd = i._r === "auctions" 
   return `<div class="keynum"><span class="big${k.pos ? " pos" : ""}">${esc(k.big)}</span><span class="unit">${esc(k.unit || "")}</span>${cd ? `<span class="pill ${d != null && d >= 0 && d <= 7 ? "soon" : "muted"}">${esc(cd)}</span>` : ""}</div>${k.line2 ? `<div class="key2${k.line2pos ? " pos" : k.line2neg ? " neg" : ""}"${k.line2neg || k.line2pos && /\(/.test(k.line2) ? ` title="${esc("Compared with " + cmpScope(i).tip + ". Asking prices, not sale prices.")}"` : ""}>${esc(k.line2)}</div>` : ""}`; }
 const keyShort = i => { const k = cfg(i._r).key(i); return k.line2 || k.big; };
 function subsHtml(i){ const subs = (cfg(i._r).key(i).subs || []).filter(s => s && s[1]);
-  return subs.length ? `<div class="subnums">${subs.map(([a,b]) => `<span>${a ? esc(a) + " " : ""}<b>${esc(b)}</b></span>`).join("")}</div>` : ""; }
+  return subs.length ? `<div class="subnums">${subs.map(([a,b,t]) => `<span${t ? ` title="${esc(t)}"` : ""}>${a ? esc(a) + " " : ""}<b>${esc(b)}</b></span>`).join("")}</div>` : ""; }
 const dealHref = i => "#deal=" + encodeURIComponent(i.id) + "&in=" + encodeURIComponent(i._r);
 
 function card(i){
@@ -976,7 +1027,7 @@ function mini(i){
       <div class="badges">${ratingBadge(i, true)}${newPill(i)}${niBadge(i)}${myBadge(i)}</div>
       ${keyHtml(i)}
       <h4 class="ctitle"><a href="${dealHref(i)}" data-open-link>${esc(i.title || "Untitled ad")}</a></h4>
-      <div class="loc">${esc([where(i), KIND[i.kind] || i.kind].filter(Boolean).join(" · "))}${hasAlt(i) && altApprox(i) || i.distance_approx ? " · no exact pin" : ""}</div>
+      <div class="loc">${esc([where(i), KIND[i.kind] || i.kind].filter(Boolean).join(" · "))}${showLoc(i) ? (locLevel(i) === "pin" ? "" : " · " + esc(locLevel(i) === "village" ? "village (approx.)" : locInfo(i).t.replace(" — " + LOC_ASK, "") + " — ask where")) : hasAlt(i) && altApprox(i) || i.distance_approx ? " · no exact pin" : ""}</div>
       ${needsInfo(i) && questionsOf(i)[0] ?`<div class="q">${I.q}<span>Ask: ${esc(questionsOf(i)[0])}</span></div>` : why ? `<ul class="why"><li>${esc(why)}</li></ul>` : ""}
       ${PRIV && !i._gone && !i._pipe ? voteBtns(i, true) : ""}
     </div>${starBtn(i)}</article>`;
@@ -1295,8 +1346,10 @@ document.addEventListener("error", e => { const t = e.target; if (t.tagName === 
 /* ================= DRAWER ================= */
 let openId = null, lastFocus = null, pushed = false;
 function findItem(id, r){ const R = DATA.researchers.find(x => x.key === r); return R?.items.find(x => x.id === id) || pipeFind(id, r)?.item || ITEMS.get(id) || pipeFind(id)?.item || (shortlist[id] ? Object.assign({}, shortlist[id].item, {_r:shortlist[id].r, _gone:true}) : null); }
+const COND = {heavy:"Needs full renovation", medium:"Dated — bathroom, floors, paint", light:"Not stated — light refresh budgeted", renovated:"Renovated / new"};
 function fmtMetric(label, v){
   if (v == null || v === "") return "—";
+  if (label === "Condition" && COND[v]) return COND[v];
   if (!isNum(v)) return String(v);
   if (/m²\)?$/.test(label) && !/€/.test(label)) return nf0.format(v) + " m²";
   if (/€\/m²/.test(label)) return fmtN(v) + " €";
@@ -1307,6 +1360,21 @@ function fmtMetric(label, v){
   if (/price|rent|revenue|cost|profit|cash|value|renovation|tax|offer|nightly/i.test(label)) return eur(v);
   return fmtN(v);
 }
+// The metrics the drawer lists: altitude / drive rows move to the Location section when it explains them.
+function drawerMetrics(i, hasLocSec){ const m = Object.assign({}, i.metrics || {});
+  for (const k of Object.keys(m)) { const geoK = /^to (skopje|ohrid)/i.test(k) ? "dist" : /^(altitude|elevation)(?! source)/i.test(k) ? "alt" : null;
+    if (geoK && ((geoK === "dist" ? hasDist(i) : hasAlt(i)) || (hasLocSec && m[k] == null))) delete m[k]; }
+  return m; }
+// Every exported metric lands in a named group of the researcher's config; leftovers go to "Other numbers".
+function metricGroups(i, m){ m = m || i.metrics || {}; const used = new Set(); const keys = Object.keys(m);
+  const pick = l => keys.find(k => !used.has(k) && k === l) || keys.find(k => !used.has(k) && k.toLowerCase().startsWith(l.toLowerCase()));
+  const groups = cfg(i._r).groups.map(([title, labels]) => [title, labels.map(l => { const k = pick(l); if (k) used.add(k); return k; }).filter(Boolean)]).filter(g => g[1].length);
+  const rest = Object.keys(m).filter(k => !used.has(k)); if (rest.length) groups.push([groups.length ? "Other numbers" : "Numbers", rest]);
+  return groups; }
+// "8% under asking: 10% = usual gap …, +3% on the market ~45 months, −4% already cut 15%+" → headline + one step per line.
+function whyOfferHtml(v){ if (typeof v !== "string" || !v.trim()) return null; const n = v.indexOf(": ");
+  const head = n > 0 ? v.slice(0, n) : v; const steps = n > 0 ? v.slice(n + 2).split(/,\s+(?=[+−\-]?\d|but |raised )/) : [];
+  return `<span class="mv">${esc(head)}</span>${steps.length ? `<ul class="whyoff">${steps.map(s => `<li>${esc(s)}</li>`).join("")}</ul>` : ""}`; }
 function paintDStar(id){ const b = $("#dStar"); if (!b) return; const on = !!shortlist[id]; b.setAttribute("aria-pressed", on); b.innerHTML = I.star + (on ? " Saved" : " Save"); }
 function openDeal(id, r, push){
   if (!DATA) return; const i = findItem(id, r);
@@ -1314,18 +1382,18 @@ function openDeal(id, r, push){
   const c = cfg(i._r); const R = DATA.researchers.find(x => x.key === i._r);
   openId = id; if (!$("#drawer").classList.contains("on")) lastFocus = document.activeElement;
   if (push) { setHash({deal:id, in:i._r}, true); pushed = true; } else pushed = false;
-  const m = Object.assign({}, i.metrics || {}); const used = new Set();
-  if (hasDist(i)) for (const k of Object.keys(m)) if (/^to (skopje|ohrid)/i.test(k)) delete m[k];
-  if (hasAlt(i)) for (const k of Object.keys(m)) if (/^(altitude|elevation)/i.test(k)) delete m[k];
-  const groups = c.groups.map(([title, labels]) => { const rows = labels.map(l => Object.keys(m).find(k => k === l || k.toLowerCase().startsWith(l.toLowerCase()))).filter(k => k && !used.has(k) && (used.add(k), true));
-    return [title, rows]; }).filter(g => g[1].length);
-  const rest = Object.keys(m).filter(k => !used.has(k)); if (rest.length) groups.push([groups.length ? "Other numbers" : "Numbers", rest]);
-  const row = k => { const hl = c.highlight.some(h => k.toLowerCase().startsWith(h.toLowerCase())); const hint = Object.entries(HINT).find(([h]) => k.toLowerCase().startsWith(h.toLowerCase()))?.[1];
+  const locSec = gmapSection(i) || (hasAlt(i) || hasDist(i) || showLoc(i) || isPlotKind(i) ? `<div class="dsec"><h3>Location</h3>${locLines(i)}</div>` : "");
+  const m = drawerMetrics(i, !!locSec);
+  const groups = metricGroups(i, m);
+  const row = k => { const hl = c.highlight.some(h => k.toLowerCase().startsWith(h.toLowerCase())); let hint = Object.entries(HINT).find(([h]) => k.toLowerCase().startsWith(h.toLowerCase()))?.[1];
     const lbl = k === "Below market" ? "Under " + cmpScope(i).w : k;
-    return `<div class="mrow${hl ? " hl" : ""}"><span class="ml">${esc(lbl)}</span><span class="mv">${esc(fmtMetric(k, m[k]))}</span>${hint ? `<span class="mh">${esc(hint)}</span>` : ""}</div>`; };
+    if (k === "Compared against") { const ch = cmpHint(i); if (ch) hint = ch.tip + ". " + (hint || ""); }
+    const val = k === "Why this offer" ? whyOfferHtml(m[k]) : null;
+    return `<div class="mrow${hl ? " hl" : ""}${val ? " long" : ""}"><span class="ml">${esc(lbl)}</span>${val || `<span class="mv">${esc(fmtMetric(k, m[k]))}</span>`}${hint ? `<span class="mh">${esc(hint)}</span>` : ""}</div>`; };
   const also = DATA.researchers.filter(x => x.key !== i._r && x.items.some(y => y.id === id)).map(x => cfg(x.key).short || x.title);
   const ad = safeUrl(i.url); const hasGeo = isNum(i.lat) && isNum(i.lng);
-  const ck = checks[id] || []; const qs = questionsOf(i);
+  const ck = checks[id] || []; const qs = questionsOf(i).slice();
+  if (showLoc(i) && locInfo(i).ask && !qs.some(q => /where|location|address|pin/i.test(q))) qs.push("Where exactly is it? (village / street, or send a map pin)");
   const u = i.utilities || {};
   $("#dCrumb").textContent = (R ? (cfg(R.key).short || R.title) : "Deal") + " · " + (where(i) || "");
   $("#dBody").innerHTML = `
@@ -1357,7 +1425,7 @@ function openDeal(id, r, push){
     </dl>${!i.has_details && i._r !== "auctions" ? `<p class="also" style="margin:8px 0 0">The full ad page hasn't been read yet — some details (exact location, utilities) may fill in after the next run.</p>` : ""}</div>
     ${groups.map(([t, ks]) => `<div class="dsec" style="padding-top:12px"><div class="mgroup"><h4>${esc(t)}</h4>${ks.map(row).join("")}</div></div>`).join("").replace('<div class="dsec" style="padding-top:12px">', '<div class="dsec"><h3>The numbers</h3>')}
     <div class="dsec"><h3>Utilities</h3><div class="mgroup">${UTIL.map(([k,l]) => { const s = u[k] || "unknown"; return `<div class="urow ${esc(s)}"><span class="ui" aria-hidden="true">${UTIL_MARK[s] || "?"}</span><div><b>${esc(l)}</b><div class="ut">${esc(UTIL_TXT[s] || s)}</div></div></div>`; }).join("")}</div></div>
-    ${gmapSection(i) || (hasAlt(i) || hasDist(i) ? `<div class="dsec"><h3>Location</h3>${locLines(i)}</div>` : "")}
+    ${locSec}
     <div class="dsec"><h3>Before you buy</h3><ul class="check">${c.checklist.map(([t,h], n) => `<li><label><input type="checkbox" data-ck="${n}" ${ck[n] ? "checked" : ""}><span>${esc(t)}<span class="ch">${esc(h)}</span></span></label></li>`).join("")}</ul>
       <p class="also" style="margin:8px 0 0">Ticks are saved in this browser. All numbers are estimates from the ad text — verify before paying any deposit.</p></div>
     ${also.length ? `<div class="dsec"><p class="also">Also flagged by: <b>${esc(also.join(", "))}</b></p></div>` : ""}
@@ -1423,6 +1491,7 @@ function shareText(i){ const r = ratingOf(i); const q = typeof gTarget === "func
   const lines = [`${r.emoji} ${r.label}${isNum(i.score) ? ` (${i.score}/100)` : ""} — ${i.title || "Untitled ad"}`,
     [eur(i.price) !== "—" ? (i._r === "auctions" ? "Starting price " : "Price ") + eur(i.price) : null, isNum(i.area) ? nf0.format(i.area) + " m²" : null, isNum(i.ppm2) ? ppm(i.ppm2) : null].filter(Boolean).join(" · "),
     [where(i), KIND[i.kind] || i.kind].filter(Boolean).join(" · "), keyShort(i) !== eur(i.price) ? keyShort(i) : null,
+    showLoc(i) ? "Location: " + locInfo(i).t : null,
     hasAlt(i) ? `Altitude ${altApprox(i) ? "~" : ""}${nf0.format(i.elevation)} m${altApprox(i) ? " (approx.)" : ""}` : null,
     hasDist(i) ? ["Skopje", "Ohrid"].map((n, k) => { const d = i[k ? "to_ohrid" : "to_skopje"]; return okDist(d) ? `${n}: ${(i.distance_approx ? "~" : "") + distLong(d)}` : null; }).filter(Boolean).join(" · ") : null,
     safeUrl(i.url) ? (i._r === "auctions" ? "Official notice: " : "Ad: ") + i.url : null,

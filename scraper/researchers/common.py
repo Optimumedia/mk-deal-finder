@@ -84,6 +84,17 @@ def fmt_drive(d: dict | None) -> str | None:
     return f"{d['air_km']} km (straight line)"
 
 
+_LOC_LEVEL = {"gps": "unknown", "text": "ad", "place": "village", "area": "area", "city": "town", "none": "unknown"}
+
+
+def _location(listing: dict) -> dict:
+    """{'location': level, 'location_place': name} from elevation_src ("place:Велгошти", "city:Кичево", ...)."""
+    src = listing.get("elevation_src") or ""
+    kind, _, name = src.partition(":")
+    level = "pin" if (listing.get("lat") and listing.get("lng")) else _LOC_LEVEL.get(kind) if src else None
+    return {"location": level, "location_place": name or None}
+
+
 def base(listing: dict) -> dict:
     """Fields every researcher result shares (what the dashboard shows)."""
     return {
@@ -104,6 +115,9 @@ def base(listing: dict) -> dict:
         "elevation_approx": (listing.get("elevation_src") or "").startswith("place:"),
         "elevation_place": (listing.get("elevation_src") or "")[6:] or None
                            if (listing.get("elevation_src") or "").startswith("place:") else None,
+        # How precisely the place is known (the dashboard says it in words): pin / ad / village / area / town /
+        # unknown, or None while the altitude step hasn't looked at the ad yet.
+        **_location(listing),
         "lat": listing.get("lat"),
         "lng": listing.get("lng"),
         "price": round(total_price(listing)) if total_price(listing) else None,
