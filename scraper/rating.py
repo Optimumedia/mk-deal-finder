@@ -51,6 +51,20 @@ def _premium(item: dict) -> float:
 
 
 MIN_COMPS = {"once": 30, "exceptional": 15}     # comparable listings behind a top rating
+# Bailiff sales: a top rating needs a credible local comparison, a real discount after tax,
+# fees and risk reserves, and for 💎 a notice that says the place is vacant and was read in full.
+AUCTION_TOP = {"exceptional": {"comps": 20, "discount": 0.20},
+               "once": {"comps": 40, "discount": 0.30, "vacant": True, "notice_text": True}}
+
+
+def _auction_ok(item: dict, tier: str) -> bool:
+    a = item.get("auction")
+    if a is None:
+        return True                          # older results without the auction checks
+    need = {**AUCTION_TOP[tier], **(a.get("top") or {}).get(tier, {})}
+    return (bool(a.get("local")) and (item.get("comps") or 0) >= need["comps"]
+            and (a.get("effective_discount") or 0) >= need["discount"]
+            and (a.get("vacant") or not need.get("vacant")) and (a.get("notice_text") or not need.get("notice_text")))
 
 
 def rate(item: dict, researcher: str) -> dict:
@@ -58,6 +72,11 @@ def rate(item: dict, researcher: str) -> dict:
     tier = next(t for t in TIERS if score >= t[0])
     if tier[1] in ("once", "exceptional") and not _evidence_ok(item, researcher):
         tier = TIERS[2]
+    if researcher == "auctions":
+        if tier[1] == "once" and not _auction_ok(item, "once"):
+            tier = TIERS[1]
+        if tier[1] == "exceptional" and not _auction_ok(item, "exceptional"):
+            tier = TIERS[2]
     if researcher in NEEDS_MARKET or researcher == "airbnb":
         comps = item.get("comps") or 0
         if tier[1] == "once" and comps < MIN_COMPS["once"]:

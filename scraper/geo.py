@@ -333,8 +333,54 @@ def drop_default_pins(db, max_share: int = 3) -> int:
 
 def _anywhere(name: str, known: KeywordSet | None = None) -> bool:
     """Named resorts, mountain areas and other towns: valid wherever the ad is filed."""
-    from .places import _OTHER_PLACES
+    from .places import _OTHER_PLACES, gazetteer
+    g = gazetteer(name)
+    if g is not None:
+        return g.cities is None
     return _OTHER_PLACES.any(norm(name)) or bool(known and known.any(norm(name)))
+
+
+def curated(listing: dict, max_km: float):
+    """Curated gazetteer place named in the ad → (level, place, named_in_title) or None.
+    Title first; a description mention counts only within max_km of the ad's town (a Skopje
+    house "an hour from Mavrovo" is not in Mavrovo) and with a location word before it ("во",
+    "с.", "К.О."); regions and mountain towns count only from the title, never from the town
+    the ad is merely filed under (Berovo municipality runs from 800 m to 1,300 m+)."""
+    from .places import CITY_CENTRES, POINT_KINDS, gazetteer_hits
+    city = listing.get("city")
+    centre = CITY_CENTRES.get(city)
+    title_hits = gazetteer_hits(listing.get("title"), city)
+    desc_hits = [p for p in gazetteer_hits(listing.get("description"), city, marked=True)
+                 if p.kind in SPOT_KINDS and (centre is None or _km(p[0], p[1], *centre) <= max_km)]
+    rank = {"village": 0, "settlement": 0, "quarter": 0, "resort": 1, "high_town": 2}
+    points = sorted((p for p in title_hits if p.kind in POINT_KINDS), key=lambda p: rank[p.kind])
+    if points:
+        return "village", points[0], True
+    if desc_hits:
+        return "village", desc_hits[0], False
+    for p in title_hits:
+        if p.kind == "region":
+            return "area", p, True
+    return None
+
+
+SPOT_KINDS = ("village", "settlement", "quarter", "resort")     # small enough to overrule a far-off pin
+
+
+def _pin_is_wrong(lat: float, lng: float, city: str | None, place, c: dict) -> bool:
+    """A pin that contradicts the curated place named in the ad: the town's default pin, or
+    (for a village-sized place) a pin farther than pin_vs_place_km from it."""
+    if _town_pin(lat, lng, city, place, c.get("town_pin_km", 2.0)):
+        return True
+    return getattr(place, "kind", "village") in SPOT_KINDS and _km(lat, lng, place[0], place[1]) > c.get("pin_vs_place_km", 15)
+
+
+def _town_pin(lat: float, lng: float, city: str | None, place, km: float) -> bool:
+    """The pin sits on the filed town's centre while the place named in the ad is clearly
+    outside it: the site's default pin for the town (Bitola's 625 m for a Nižepole plot)."""
+    from .places import CITY_CENTRES
+    centre = CITY_CENTRES.get(city)
+    return bool(centre and km and _km(lat, lng, *centre) <= km and _km(place[0], place[1], *centre) > 2 * km)
 
 
 def near_city(hit, city: str | None, max_km: float, name: str = "", known: KeywordSet | None = None) -> bool:
@@ -389,14 +435,68 @@ def reset_fallbacks_once(db) -> int:
     return cur.rowcount
 
 
-def locate(geo: Geo, listing: dict, max_km: float, known: KeywordSet | None, fetch: bool = True):
+def _gazetteer_key() -> str:
+    import hashlib
+    from .places import GAZETTEER
+    return "meta:gazetteer-" + hashlib.sha1(repr(GAZETTEER).encode()).hexdigest()[:10]
+
+
+def reset_for_gazetteer(db, cfg: dict) -> int:
+    """Once per gazetteer version: locate again every ad that names a curated place but
+    was stored elsewhere (town fallback, a district, a namesake, the town's default pin)."""
+    c = cfg.get("geo", {})
+    key = _gazetteer_key()
+    if not c.get("gazetteer", True) or db.conn.execute("SELECT 1 FROM geo_cache WHERE query=?", (key,)).fetchone():
+        return 0
+    max_km = c.get("place_vs_city_km", 40)
+    n = 0
+    for r in db.conn.execute(f"""SELECT id, title, description, city, lat, lng, elevation_src FROM listings
+                                 WHERE kind IN ({','.join('?' * len(KINDS))}) AND abroad = 0
+                                   AND elevation_src IS NOT NULL AND elevation_src != 'text'""", KINDS).fetchall():
+        cur = curated(dict(r), max_km)
+        if not cur:
+            continue
+        level, p, _ = cur
+        if r["lat"] is not None and r["lng"] is not None:
+            stale = _pin_is_wrong(r["lat"], r["lng"], r["city"], p, c)
+        else:
+            stale = r["elevation_src"] != f"{'place' if level == 'village' else 'area'}:{p[3]}"
+        if stale:
+            db.conn.execute("UPDATE listings SET elevation=NULL, elevation_src=NULL, approx_lat=NULL, approx_lng=NULL, "
+                            "skopje_km=NULL, skopje_min=NULL, ohrid_km=NULL, ohrid_min=NULL WHERE id=?", (r["id"],))
+            n += 1
+    from .db import now
+    db.conn.execute("INSERT OR REPLACE INTO geo_cache (query, at) VALUES (?, ?)", (key, now()))
+    db.conn.commit()
+    if n:
+        log.info("geo: %d listings name a curated place (Golievo, Nerezi, Ponikva…) — locating them again", n)
+    return n
+
+
+def locate(geo: Geo, listing: dict, max_km: float, known: KeywordSet | None, fetch: bool = True,
+           gazetteer_on: bool = True):
     """Best location for an ad without a usable pin → (level, name, hit) or _MISSING.
     level: 'village' (altitude + routes), 'area' (routes only), 'city' (nothing), 'none'."""
-    from .places import CITY_CENTRES
+    from .places import CITY_CENTRES, gazetteer
     city = listing.get("city")
     near = CITY_CENTRES.get(city)
+    cur = curated(listing, max_km) if gazetteer_on else None
+    if cur and cur[0] == "village" and cur[2]:
+        return "village", cur[1][3], cur[1]          # curated places named in the title beat the geocoder
+    title = norm(listing.get("title"))
     town = None
     for name, level in ranked_candidates(listing):
+        g = gazetteer(name) if gazetteer_on else None
+        if g is not None and (g.cities is None or city is None or city in g.cities):
+            if g.kind == "region":
+                return "area", g[3], g
+            if g.kind != "high_town" or level == "village":
+                return "village", g[3], g
+        if cur and (level in ("area", "city") or (level == "village" and cur[0] == "village"
+                                                  and f" {norm(name).strip()} " not in title)):
+            # a curated place in the description beats other description words; "на Преспа"
+            # in the title beats the form's district / town
+            return cur[0], cur[1][3], cur[1]
         if level in ("town", "city"):
             # A town is too big to claim an altitude or a drive time for the plot:
             # keep looking for a village, else report the town only.
@@ -414,6 +514,8 @@ def locate(geo: Geo, listing: dict, max_km: float, known: KeywordSet | None, fet
                 town = town or hit[3] or name                # the "village" is the town itself
                 continue
             return level, (name if norm(name).strip() in _ALIASES else hit[3] or name), hit
+    if cur:
+        return cur[0], cur[1][3], cur[1]
     return ("city", town, None) if town else ("none", None, None)
 
 
@@ -429,6 +531,7 @@ def enrich(db, cfg: dict) -> int:
     drop_default_pins(db)
     forget_lost_pins(db)
     reset_fallbacks_once(db)
+    reset_for_gazetteer(db, cfg)
     known = KeywordSet(cfg["land"]["mountain_keywords"])
     if (far := forget_far_places(db, max_km, known)):
         log.info("geo: %d village altitudes were a namesake far from the ad's town — looking them up again", far)
@@ -443,12 +546,23 @@ def enrich(db, cfg: dict) -> int:
     # A pin that sits far from a village named in the ad is the seller's leftover: use the village.
     from .places import CITY_CENTRES
     kept = []
+    town_km = c.get("town_pin_km", 2.0)
     for r in gps:
+        cur = curated(dict(r), max_km) if c.get("gazetteer", True) else None
+        if cur and _pin_is_wrong(r["lat"], r["lng"], r["city"], cur[1], c):
+            level, p, _ = cur       # the town's default pin, or a leftover far from the named place
+            db.conn.execute("UPDATE listings SET lat=NULL, lng=NULL, elevation=?, elevation_src=?, approx_lat=?, "
+                            "approx_lng=?, skopje_km=NULL, skopje_min=NULL, ohrid_km=NULL, ohrid_min=NULL WHERE id=?",
+                            (p[2] if level == "village" else None, f"{'place' if level == 'village' else 'area'}:{p[3]}",
+                             p[0], p[1], r["id"]))
+            done += 1
+            continue
         names = [n for n, level in ranked_candidates(dict(r) | {"extra": {}}) if level == "village"]
         near = None if names and _anywhere(names[0], known) else CITY_CENTRES.get(r["city"])
         hit = geo.place(names[0], near=near, max_km=max_km, fetch=geo.calls < budget) if names else None
         if hit and hit is not _MISSING and near_city(hit, r["city"], max_km, hit[3] or names[0], known) \
-                and _km(r["lat"], r["lng"], hit[0], hit[1]) > c.get("pin_vs_place_km", 15):
+                and (_km(r["lat"], r["lng"], hit[0], hit[1]) > c.get("pin_vs_place_km", 15)
+                     or _town_pin(r["lat"], r["lng"], r["city"], hit, town_km)):
             db.conn.execute("UPDATE listings SET lat=NULL, lng=NULL, elevation=?, elevation_src=?, approx_lat=?, approx_lng=?, "
                             "skopje_km=NULL, skopje_min=NULL, ohrid_km=NULL, ohrid_min=NULL WHERE id=?",
                             (hit[2], "place:" + (hit[3] or names[0]), hit[0], hit[1], r["id"]))
@@ -465,7 +579,7 @@ def enrich(db, cfg: dict) -> int:
     for r in (r for r in rows if not (r["lat"] and r["lng"])):
         listing = dict(r)
         listing["extra"] = json.loads(r["extra"]) if r["extra"] else {}
-        found = locate(geo, listing, max_km, known, fetch=geo.calls < budget)
+        found = locate(geo, listing, max_km, known, fetch=geo.calls < budget, gazetteer_on=c.get("gazetteer", True))
         if found is _MISSING:
             pending += 1            # out of lookups this run: try again next run
             continue
