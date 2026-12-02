@@ -827,7 +827,7 @@ const RCFG = {
       {h:"Sale", v:i=>daysUntil(i), f:(v,i)=>v==null?"—":esc((M(i,"Sale date") || i.auction_date || "") + (v >= 0 ? ` (${v === 0 ? "today" : v === 1 ? "tomorrow" : "in " + v + " d"})` : " (passed)"))},
       {h:"€/m²", v:i=>M(i,"€/m²") ?? i.ppm2, f:v=>isNum(v)?fmtN(v)+" €":"—", hideM:true},
     ],
-    groups:[["The opportunity",["Below market","Starting price","€/m²","City asking median €/m²","Court appraisal est."]],
+    groups:[["The opportunity",["Below market","Starting price","Start vs asking","All-in cost est.","€/m²","City asking median €/m²","Court appraisal est."]],
             ["The sale",["Sale date","Days until sale","Round","Deposit (10%)"]],
             ["Property",["Area (m²)"]],
             ["Official record",["Case no.","Bailiff"]]],
