@@ -189,6 +189,10 @@ place_vs_city_km = 40          # a village this far from the ad's town is a name
 geocode_results = 10           # namesakes fetched per name; the one nearest the ad's town wins
 # Driving distance / time to Skopje and Ohrid (public OpenStreetMap router).
 pin_vs_place_km = 15           # a pin this far from the place named in the ad is a leftover: ignore it
+town_pin_km = 2.0              # a pin this close to the filed town's centre, for an ad naming a place
+                               # outside town (Nižepole, Ponikva), is the site's default pin: ignore it
+gazetteer = true               # curated weekend / mountain / lake places and town quarters (scraper/places.py
+                               # GAZETTEER) beat the free geocoder: Golievo, Nerezi, Sredno Vodno, Ponikva…
 routes_per_request = 90
 max_route_requests_per_run = 30     # ~2,700 places per run; each place routed once
 
